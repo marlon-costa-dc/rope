@@ -9,17 +9,40 @@ from ropetest import testutils
 class ChangeSignatureTest(unittest.TestCase):
     def test_removing_argument_preserves_parameter_annotations(self):
         code = dedent("""\
-            def keep(value: tuple[str, int], unused: object, *, flag: bool = False) -> tuple[str, int]:
-                return value
-            result = keep(("kept", 1), object(), flag=True)
+            def keep(value: tuple[str, int], unused: object, *, required: str, flag: bool = False) -> tuple:
+                return value, required, flag
+            positional = keep(("kept", 1), object(), required="first")
+            keyword = keep(value=("kept", 2), unused=object(), required="second", flag=True)
         """)
         self.mod.write(code)
         signature = change_signature.ChangeSignature(
             self.project, self.mod, code.index("keep")
         )
-        with self.assertRaises(rope.base.exceptions.RefactoringError):
-            signature.get_changes([change_signature.ArgumentRemover(1)])
-        self.assertEqual(code, self.mod.read())
+        self.project.do(signature.get_changes([change_signature.ArgumentRemover(1)]))
+        namespace = {}
+        exec(self.mod.read(), namespace)
+        self.assertEqual((("kept", 1), "first", False), namespace["positional"])
+        self.assertEqual((("kept", 2), "second", True), namespace["keyword"])
+        self.assertEqual(
+            {"value": tuple[str, int], "required": str, "flag": bool, "return": tuple},
+            namespace["keep"].__annotations__,
+        )
+        self.assertEqual({"flag": False}, namespace["keep"].__kwdefaults__)
+
+    def test_removing_keyword_only_argument_keeps_variadic_bindings(self):
+        code = dedent("""\
+            def keep(value, *rest, unused=None, required, **options):
+                return value, rest, required, options
+            result = keep(1, 2, unused=3, required=4, extra=5)
+        """)
+        self.mod.write(code)
+        signature = change_signature.ChangeSignature(
+            self.project, self.mod, code.index("keep")
+        )
+        self.project.do(signature.get_changes([change_signature.ArgumentRemover(1)]))
+        namespace = {}
+        exec(self.mod.read(), namespace)
+        self.assertEqual((1, (2,), 4, {"extra": 5}), namespace["result"])
 
     def test_removing_argument_retains_supported_parameter_annotations(self):
         code = dedent("""\

@@ -578,9 +578,14 @@ scope.  These APIs describe bindings and do not serialize a modified signature.
 They do not provide a general annotation-expression scope model; existing
 same-name annotation shadowing remains a separate limitation.
 
-Positional Change Signature operations, Introduce Parameter, Inline Parameter,
-and Move Method raise ``RefactoringError`` for signatures containing positional-only
-or keyword-only parameters before generating changes. Explicit keyword-only
+Change Signature with ``ArgumentRemover`` preserves surviving keyword-only
+parameters, their defaults and annotations, and keyword arguments at callers
+when removing a named parameter from one declaration. It accepts indexes in
+``get_parameter_layout()`` order. Positional-only parameters, hierarchy-wide
+rewrites, and variadic removal from mixed signatures are still refused.
+Other positional Change Signature operations,
+Introduce Parameter, Inline Parameter, and Move Method refuse signatures that
+contain either kind before generating changes. Explicit keyword-only
 ``ArgumentAdder`` operations preserve modern headers and analyze every resource
 the caller selected. Import-connected components classify internal provenance;
 they never exclude selected consumers from validation or rewriting.
