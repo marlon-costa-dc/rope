@@ -38,11 +38,12 @@ def test_string_mapping_call_preserves_native_argument_and_token_regions(model_p
         routes = MappingProxyType({'Exposé': ('.provider', 'Actual')})
         publish(globals(), __name__, routes, public=names)
         api.install(globals(), __name__, mapping=routes, public=names, deferred=None)
+        api.install(globals(), __name__, mapping=MappingProxyType({'Other': '.other'}))
         __all__ = ['Exposé']
     """)
     pymodule = model_project.get_pymodule(module(model_project, source))
     index = pymodule.get_source_binding_index()
-    direct, qualified = index.string_mapping_arguments(
+    direct, qualified, wrapped = index.string_mapping_arguments(
         "install", 2, keyword="mapping", sequence_keywords=("public", "deferred")
     )
 
@@ -57,6 +58,10 @@ def test_string_mapping_call_preserves_native_argument_and_token_regions(model_p
     assert qualified.callee_member == "install"
     assert text(direct.call_region) == "publish(globals(), __name__, routes, public=names)"
     assert text(qualified.call_region).startswith("api.install(")
+    assert text(direct.argument_region) == text(qualified.argument_region) == "routes"
+    assert direct.argument_region != qualified.argument_region
+    assert text(wrapped.argument_region) == "MappingProxyType({'Other': '.other'})"
+    assert text(wrapped.region) == "{'Other': '.other'}"
     assert direct.entries == qualified.entries
     (key, values, spans), = direct.entries
     assert (key, values) == ("Exposé", (".provider", "Actual"))
@@ -108,6 +113,7 @@ def test_string_mapping_call_refuses_ambiguous_arguments_without_changing_legacy
     assert second.entries[0][:2] == ("conflict", ("value",))
     assert unpacked.entries[0][:2] == ("unpacked", ("value",))
     assert first.call_region is None
+    assert first.argument_region is None
 
     first, conflicting, third, starred, unpacked = index.string_mapping_arguments(
         "install", 2, keyword="mapping", sequence_keywords=("public",)
@@ -120,6 +126,7 @@ def test_string_mapping_call_refuses_ambiguous_arguments_without_changing_legacy
         assert ambiguous.entries is None
         assert ambiguous.key_regions == ambiguous.sequence_arguments == ()
         assert ambiguous.region == ambiguous.call_region
+        assert ambiguous.argument_region is None
         assert ambiguous.callee_binding.imported_name == "install"
 
 

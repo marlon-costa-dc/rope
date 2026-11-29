@@ -306,6 +306,7 @@ class SourceStringMapping:
     structural_scope: pyscopes.Scope | None = None
     callee_member: str | None = None
     sequence_arguments: tuple[SourceStringSequence, ...] = ()
+    argument_region: tuple[int, int] | None = None
 
 
 class SourceContext:
@@ -1421,11 +1422,12 @@ class SourceBindingIndex:
             if binding is None:
                 continue
             callee_binding, callee_member = binding
-            if unpacked or len(arguments) > 1:
+            argument = None if unpacked or len(arguments) > 1 else arguments[0]
+            if argument is None:
                 value, wrappers, entries, sequences = call, (), None, ()
             else:
                 value, wrappers = self._literal_argument(
-                    arguments[0], unwrap=True, local=include_call
+                    argument, unwrap=True, local=include_call
                 )
                 entries = self._string_mapping_entries(value)
                 sequences = tuple(
@@ -1450,6 +1452,11 @@ class SourceBindingIndex:
                     ),
                     callee_member=callee_member,
                     sequence_arguments=sequences,
+                    argument_region=(
+                        self._span(argument)
+                        if include_call and argument is not None
+                        else None
+                    ),
                 )
             )
         return tuple(selected)

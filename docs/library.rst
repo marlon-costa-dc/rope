@@ -122,8 +122,12 @@ The optional ``keyword`` names an alternative mapping argument. Supplying it or
 qualifier, returning the call's region and structural scope. For a qualified
 call, ``callee_binding`` identifies the qualifier and ``callee_member`` identifies
 the attribute. Each ``key_regions`` item corresponds to a key in ``entries``.
+The original mapping argument is recorded in ``argument_region`` separately
+from the resolved mapping ``region``, which can be inside a wrapper or at a
+different statement.
 With both mapping arguments or unpacked arguments, the query retains call
-provenance and reports ``entries=None`` without editable tokens.
+provenance and reports ``entries=None`` without an argument region or editable
+tokens.
 
 ``sequence_keywords`` selects metadata arguments on the same call. Each supplied
 argument has its original argument region, resolved region and string tokens.
