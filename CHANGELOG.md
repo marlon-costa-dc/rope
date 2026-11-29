@@ -1,5 +1,9 @@
 # __Upcoming release__
 
+<!-- Revision 1.1 · 2026-11-29 · Marlon Costa <marlon.costa@datacosmos.com.br> · Datacosmos -->
+
+- Argument-removal sequences retain the evaluation order and positional or
+  keyword form of surviving call arguments, including bound receivers.
 - Change Signature can remove a named argument while preserving the
   declaration and calls of surviving keyword-only parameters.
 - #844 Add patchedast regression tests for `'''` inside a double-quoted f-string and for an f-string region without a closing quote (@marlon-costa-dc)

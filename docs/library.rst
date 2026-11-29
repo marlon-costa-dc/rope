@@ -578,11 +578,21 @@ scope.  These APIs describe bindings and do not serialize a modified signature.
 They do not provide a general annotation-expression scope model; existing
 same-name annotation shadowing remains a separate limitation.
 
+.. Revision 1.1 (2026-11-29): Marlon Costa
+   <marlon.costa@datacosmos.com.br>, Datacosmos.
+
 Change Signature with ``ArgumentRemover`` preserves surviving keyword-only
 parameters, their defaults and annotations, and keyword arguments at callers
 when removing a named parameter from one declaration. It accepts indexes in
 ``get_parameter_layout()`` order. Positional-only parameters, hierarchy-wide
 rewrites, and variadic removal from mixed signatures are still refused.
+For a nonempty sequence consisting only of ``ArgumentRemover``, surviving
+explicit arguments retain their positional or keyword form and evaluation
+order. Each removal index refers to the declaration after preceding removals
+in the sequence. Bound receivers and constructor slots retain their roles.
+``ArgumentNormalizer``, reordering, and mixed changer sequences keep their
+existing behavior. This does not extend caller unpacking support or infer
+values from an unknown ``*args`` expansion.
 Other positional Change Signature operations,
 Introduce Parameter, Inline Parameter, and Move Method refuse signatures that
 contain either kind before generating changes. Explicit keyword-only
