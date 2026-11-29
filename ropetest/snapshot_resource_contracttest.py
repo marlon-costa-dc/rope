@@ -145,6 +145,75 @@ def test_installed_native_assignment_string_sequence(alias_project):
     assert index.assignment_string_sequence("names", class_metadata=True) == ("first",)
 
 
+def test_installed_publication_facts_identify_namespace_and_export_spans(alias_project):
+    source = dedent("""\
+        from registry import install as publish
+        __all__ = ["Café"]
+        routes = {'Café': ('.provider', 'Cafe')}
+        foreign = {}
+        publish(__name__, globals(), mapping=routes, public=__all__)
+        publish(__name__, foreign, mapping=routes, public=__all__)
+    """)
+    resource = alias_project.root.create_file("publication.py")
+    resource.write(source)
+    module = alias_project.get_pymodule(resource)
+    index = module.get_source_binding_index()
+    local, foreign = index.string_mapping_arguments(
+        "install",
+        2,
+        keyword="mapping",
+        sequence_keywords=("public",),
+        argument_selectors=(1,),
+    )
+
+    (namespace,) = local.arguments
+    (other_namespace,) = foreign.arguments
+    native_globals = alias_project.get_module("builtins")["globals"].get_object()
+    assert namespace.binding.get_object() is native_globals
+    assert namespace.call_arity == (0, 0)
+    assert source[slice(*namespace.region)] == "globals()"
+    assert other_namespace.binding is module["foreign"]
+    assert other_namespace.call_arity is None
+    assert source[slice(*local.argument_region)] == "routes"
+    ((name, values, value_regions),) = local.entries
+    assert (name, values) == ("Café", (".provider", "Cafe"))
+    assert [source[slice(*region)] for region in (*local.key_regions, *value_regions)] == [
+        "'Café'",
+        "'.provider'",
+        "'Cafe'",
+    ]
+    (public,) = local.sequence_arguments
+    (exports,) = index.assignment_layouts(name="__all__", include_string_tokens=True)
+    assert source[slice(*public.argument_region)] == "__all__"
+    assert exports.string_tokens == public.tokens
+    assert [(name, source[slice(*region)]) for name, region in exports.string_tokens] == [
+        ("Café", '"Café"'),
+    ]
+
+
+def test_installed_finder_matches_only_the_native_classmethod_alias(alias_project):
+    source = dedent("""\
+        from builtins import classmethod as receiver
+        class Native:
+            @receiver
+            def build(cls):
+                return cls
+        class Shadowed:
+            receiver = lambda method: method
+            @receiver
+            def build(self):
+                return self
+    """)
+    resource = alias_project.root.create_file("decorators.py")
+    resource.write(source)
+    finder = similarfinder.SimilarFinder(alias_project.get_pymodule(resource))
+    start = source.index("@receiver") + 1
+    regions = finder.get_match_regions(
+        "${decorator}", {"decorator": "name=builtins.classmethod"}, start=start
+    )
+    assert list(regions) == [(start, start + len("receiver"))]
+
+
 @pytest.mark.skipif(sys.version_info < (3, 12), reason="PEP 695 requires Python 3.12")
 @pytest.mark.parametrize("owner", ["module", "function", "class"])
 @pytest.mark.parametrize("bindings", ["alias", "ordinary-first", "alias-first", "repeated"])

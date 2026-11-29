@@ -123,6 +123,20 @@ outside the checkout, select that environment's interpreter, then run
 the POSIX Makefile is not its launcher. Both platforms consume the same project
 extras and test suite.
 
+The pull-request workflow also runs the complete POSIX Make contract in a
+separate Linux job, in this order::
+
+    make setup
+    make check
+    make build
+    make test
+
+The build invokes ``artifact-check``. It installs the built wheel into a fresh
+environment outside the checkout, verifies the imported distribution and runs
+the installed public contracts. A failed command stops the job. The existing
+Python and operating-system matrix retains its own full-suite and coverage
+checks; its editable installation does not substitute for this package check.
+
 Submitting pull requests
 ========================
 

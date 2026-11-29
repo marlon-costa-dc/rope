@@ -1,5 +1,10 @@
 # __Upcoming release__
 
+<!-- Revision 1.2 · 2026-11-29 · Marlon Costa <marlon.costa@datacosmos.com.br> · Datacosmos -->
+
+- Python 3 `builtins` imports retain the same native binding identities as
+  implicit builtins, including aliased decorators and semantic name matching.
+
 <!-- Revision 1.1 · 2026-11-29 · Marlon Costa <marlon.costa@datacosmos.com.br> · Datacosmos -->
 
 - Argument-removal sequences retain the evaluation order and positional or
