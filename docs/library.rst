@@ -90,7 +90,9 @@ region, named target regions, optional value/annotation regions and the native
 value binding resolved in its original source context. ``root_binding`` is the
 binding of a bare-name root below attribute access, or ``None`` for other
 expressions. ``string_sequence`` is the exact tuple of a direct literal string
-list, tuple or set, or ``None`` for another value. ``type_parameters`` retains
+list, tuple or set, or ``None`` for another value. ``include_string_tokens=True``
+pairs those strings with their original source regions in ``string_tokens``.
+``type_parameters`` retains
 named parameter regions of generic type aliases. Value inference is explicit:
 ``resolve_values=True`` resolves ``value_binding`` and ``root_binding``; the
 default returns layout only. A name selection is applied before this inference,
@@ -114,6 +116,38 @@ executed by this query.
 
 ``string_mapping_arguments(callee, position)`` locates a named call's positional
 mapping argument in the existing index.
+
+The optional ``keyword`` names an alternative mapping argument. A call query
+that supplies ``keyword``, ``sequence_keywords`` or ``argument_selectors`` also
+matches direct import aliases and members of a bare qualifier and returns the
+call's region and structural scope. For a qualified call, ``callee_binding``
+identifies the qualifier and ``callee_member`` identifies the attribute. Each
+``key_regions`` item corresponds to a key in ``entries``.
+The original mapping argument is recorded in ``argument_region`` separately
+from the resolved mapping ``region``, which can be inside a wrapper or at a
+different statement.
+With both mapping arguments or unpacked arguments, the query retains call
+provenance and reports ``entries=None`` without an argument region or editable
+tokens.
+
+``sequence_keywords`` selects metadata arguments on the same call. Each supplied
+argument has its original argument region, resolved region and string tokens.
+A literal ``None`` has no
+tokens, an absent keyword has no record, and an unsupported value has
+``tokens=None``. To resolve a named value, this form follows only one earlier
+assignment in the same structural scope. When calls share a literal, their
+token regions identify that same source. Consumers decide whether rewriting
+that shared source is safe. Assignment provenance alone does not prove
+exclusive use or rule out mutation in place.
+
+``argument_selectors`` requests original arguments by zero-based position or
+keyword. Each item in ``arguments`` reports the matching selector and expression
+region, a bare name if present, and its native lexical binding. For a call
+expression, ``name`` identifies a bare callee and ``binding`` resolves a bare or
+attribute callee. Other callee shapes retain ``None`` for both fields.
+``call_arity`` gives the counts of positional and keyword expressions, including
+unpacking. For other expressions ``call_arity`` is ``None``. An absent selector
+has no record, and an ambiguous outer call supplies no argument facts.
 
 ``import_layouts()`` exposes imports from that same index, including guarded and
 local imports. Each immutable record retains the statement region, optional
