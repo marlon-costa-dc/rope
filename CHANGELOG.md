@@ -1,5 +1,7 @@
 # __Upcoming release__
 
+- Change Signature can remove a named argument while preserving the
+  declaration and calls of surviving keyword-only parameters.
 - #844 Add patchedast regression tests for `'''` inside a double-quoted f-string and for an f-string region without a closing quote (@marlon-costa-dc)
 - External class-data planning skips a module that has no direct class
   attribute write: the global-scope scan, binding counts and reader index are
