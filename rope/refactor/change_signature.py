@@ -361,7 +361,11 @@ class _FunctionChangers:
         ):
             changer.change_argument_mapping(definition_info, mapping)
 
-        return mapping.to_call_info(self.changed_definition_infos[-1]).to_string()
+        return mapping.to_call_info(
+            self.changed_definition_infos[-1],
+            preserve_argument_order=bool(self.changers)
+            and all(isinstance(changer, ArgumentRemover) for changer in self.changers),
+        ).to_string()
 
 
 class _ArgumentChanger:

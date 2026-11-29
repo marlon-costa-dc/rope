@@ -197,6 +197,7 @@ class CallInfo:
 
 class ArgumentMapping:
     def __init__(self, definition_info, call_info):
+        self.definition_info = definition_info
         self.call_info = call_info
         self.param_dict = {}
         self.keyword_args = []
@@ -216,21 +217,37 @@ class ArgumentMapping:
             else:
                 self.keyword_args.append((name, value))
 
-    def to_call_info(self, definition_info):
-        args = []
-        keywords = []
-        for index in range(len(definition_info.args_with_defaults)):
-            name = definition_info.args_with_defaults[index][0]
-            if name in self.param_dict:
-                args.append(self.param_dict[name])
-            else:
-                for i in range(index, len(definition_info.args_with_defaults)):
-                    name = definition_info.args_with_defaults[i][0]
-                    if name in self.param_dict:
-                        keywords.append((name, self.param_dict[name]))
-                break
-        args.extend(self.args_arg)
-        keywords.extend(self.keyword_args)
+    def to_call_info(self, definition_info, *, preserve_argument_order=False):
+        if preserve_argument_order:
+            original_parameters = self.definition_info.args_with_defaults
+            args = [
+                value
+                for index, value in enumerate(self.call_info.args)
+                if index >= len(original_parameters)
+                or original_parameters[index][0] in self.param_dict
+            ]
+            surviving_keywords = set(self.param_dict)
+            surviving_keywords.update(name for name, _ in self.keyword_args)
+            keywords = [
+                (name, value)
+                for name, value in self.call_info.keywords
+                if name in surviving_keywords
+            ]
+        else:
+            args = []
+            keywords = []
+            for index in range(len(definition_info.args_with_defaults)):
+                name = definition_info.args_with_defaults[index][0]
+                if name in self.param_dict:
+                    args.append(self.param_dict[name])
+                else:
+                    for i in range(index, len(definition_info.args_with_defaults)):
+                        name = definition_info.args_with_defaults[i][0]
+                        if name in self.param_dict:
+                            keywords.append((name, self.param_dict[name]))
+                    break
+            args.extend(self.args_arg)
+            keywords.extend(self.keyword_args)
         return CallInfo(
             self.call_info.function_name,
             args,
