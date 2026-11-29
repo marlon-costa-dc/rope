@@ -268,6 +268,7 @@ class SourceAssignmentLayout:
     root_binding: pynames.PyName | None
     string_sequence: tuple[str, ...] | None
     type_parameters: tuple[tuple[str, tuple[int, int]], ...]
+    string_tokens: tuple[tuple[str, tuple[int, int]], ...] | None = None
 
 
 @dataclass(frozen=True)
@@ -283,6 +284,16 @@ class SourceImportLayout:
 
 
 @dataclass(frozen=True)
+class SourceStringSequence:
+    """A selected keyword value and its literal string tokens, when known."""
+
+    name: str
+    argument_region: tuple[int, int]
+    region: tuple[int, int]
+    tokens: tuple[tuple[str, tuple[int, int]], ...] | None
+
+
+@dataclass(frozen=True)
 class SourceStringMapping:
     """Literal mapping tokens and wrapper provenance from an indexed call."""
 
@@ -290,6 +301,11 @@ class SourceStringMapping:
     callee_binding: pynames.PyName | None
     wrapper_bindings: tuple[pynames.PyName | None, ...]
     entries: tuple[tuple[str, tuple[str, ...], tuple[tuple[int, int], ...]], ...] | None
+    key_regions: tuple[tuple[int, int], ...] = ()
+    call_region: tuple[int, int] | None = None
+    structural_scope: pyscopes.Scope | None = None
+    callee_member: str | None = None
+    sequence_arguments: tuple[SourceStringSequence, ...] = ()
 
 
 class SourceContext:
@@ -1372,90 +1388,182 @@ class SourceBindingIndex:
             )
         return tuple(layouts)
 
-    def string_mapping_arguments(self, callee, position):
-        """Read literal mapping arguments through the existing declaration index."""
-        from rope.base import evaluate
+    def string_mapping_arguments(
+        self, callee, position, *, keyword=None, sequence_keywords=()
+    ):
+        """Read literal mapping arguments through the existing declaration index.
 
+        Supplying a mapping keyword or sequence keywords also selects calls by
+        imported name or a bare qualifier's member and provides source regions.
+        Ambiguous calls retain their provenance without editable tokens.
+        """
+        include_call = keyword is not None or bool(sequence_keywords)
         selected = []
         for fragment in self.fragments:
             call = fragment.context.source_node
-            if not (
-                isinstance(call, ast.Call)
-                and isinstance(call.func, ast.Name)
-                and call.func.id == callee
-                and 0 <= position < len(call.args)
-            ):
+            if not isinstance(call, ast.Call):
                 continue
-            value = call.args[position]
-            wrappers = []
-            visited = set()
-            while id(value) not in visited:
-                visited.add(id(value))
-                if isinstance(value, ast.Name):
-                    binding = evaluate.eval_node(
-                        self.node_contexts[id(value)].environment, value
-                    )
-                    if isinstance(binding, SourceValueName):
-                        binding = binding.source_pyname
-                    if not isinstance(binding, pynames.AssignedName):
-                        break
-                    if len(binding.assignments) != 1:
-                        break
-                    assigned = binding.assignments[0].ast_node
-                    if id(assigned) not in self.node_contexts:
-                        break
-                    value = assigned
-                    continue
-                if (
-                    isinstance(value, ast.Call)
-                    and len(value.args) == 1
-                    and not value.keywords
-                ):
-                    wrappers.append(
-                        evaluate.eval_node(
-                            self.node_contexts[id(value.func)].environment, value.func
-                        )
-                    )
-                    value = value.args[0]
-                    continue
-                break
-            entries = []
-            if isinstance(value, ast.Dict):
-                for key, item in zip(value.keys, value.values):
-                    values = item.elts if isinstance(item, ast.Tuple) else (item,)
-                    if not (
-                        isinstance(key, ast.Constant)
-                        and isinstance(key.value, str)
-                        and all(
-                            isinstance(part, ast.Constant)
-                            and isinstance(part.value, str)
-                            for part in values
-                        )
-                    ):
-                        entries = None
-                        break
-                    entries.append(
-                        (
-                            key.value,
-                            tuple(part.value for part in values),
-                            tuple(self._span(part) for part in values),
-                        )
-                    )
+            arguments = []
+            if 0 <= position < len(call.args):
+                arguments.append(call.args[position])
+            arguments.extend(
+                item.value
+                for item in call.keywords
+                if keyword is not None and item.arg == keyword
+            )
+            unpacked = include_call and (
+                any(isinstance(item, ast.Starred) for item in call.args)
+                or any(item.arg is None for item in call.keywords)
+            )
+            if not arguments and not unpacked:
+                continue
+            binding = self._string_mapping_callee(call.func, callee, include_call)
+            if binding is None:
+                continue
+            callee_binding, callee_member = binding
+            if unpacked or len(arguments) > 1:
+                value, wrappers, entries, sequences = call, (), None, ()
             else:
-                entries = None
+                value, wrappers = self._literal_argument(
+                    arguments[0], unwrap=True, local=include_call
+                )
+                entries = self._string_mapping_entries(value)
+                sequences = tuple(
+                    self._string_sequence_argument(item)
+                    for item in call.keywords
+                    if item.arg in sequence_keywords
+                )
             selected.append(
                 SourceStringMapping(
                     self._span(value),
-                    evaluate.eval_node(
-                        self.node_contexts[id(call.func)].environment, call.func
+                    callee_binding,
+                    wrappers,
+                    entries,
+                    key_regions=(
+                        tuple(self._span(key) for key in value.keys)
+                        if include_call and entries is not None
+                        else ()
                     ),
-                    tuple(wrappers),
-                    None if entries is None else tuple(entries),
+                    call_region=self._span(call) if include_call else None,
+                    structural_scope=(
+                        fragment.context.structural_scope if include_call else None
+                    ),
+                    callee_member=callee_member,
+                    sequence_arguments=sequences,
                 )
             )
         return tuple(selected)
 
-    def assignment_layouts(self, scope=None, *, name=None, resolve_values=False):
+    def _argument_binding(self, node):
+        from rope.base import evaluate
+
+        return evaluate.eval_node(self.node_contexts[id(node)].environment, node)
+
+    def _string_mapping_callee(self, function, callee, include_call):
+        if isinstance(function, ast.Name):
+            if not include_call and function.id != callee:
+                return None
+            binding = self._argument_binding(function)
+            if function.id == callee or (
+                isinstance(binding, pynames.ImportedName)
+                and binding.imported_name == callee
+            ):
+                return binding, None
+        if (
+            include_call
+            and isinstance(function, ast.Attribute)
+            and isinstance(function.value, ast.Name)
+            and function.attr == callee
+        ):
+            return self._argument_binding(function.value), function.attr
+        return None
+
+    def _literal_argument(self, value, *, unwrap, local):
+        wrappers = []
+        visited = set()
+        while id(value) not in visited:
+            visited.add(id(value))
+            if isinstance(value, ast.Name):
+                binding = self._argument_binding(value)
+                if isinstance(binding, SourceValueName):
+                    binding = binding.source_pyname
+                if not isinstance(binding, pynames.AssignedName):
+                    break
+                if len(binding.assignments) != 1:
+                    break
+                assigned = binding.assignments[0].ast_node
+                context = self.node_contexts.get(id(assigned))
+                if context is None or (
+                    local
+                    and (
+                        context.structural_scope
+                        is not self.node_contexts[id(value)].structural_scope
+                        or self._span(assigned)[0] >= self._span(value)[0]
+                    )
+                ):
+                    break
+                value = assigned
+                continue
+            if (
+                unwrap
+                and isinstance(value, ast.Call)
+                and len(value.args) == 1
+                and not value.keywords
+            ):
+                wrappers.append(self._argument_binding(value.func))
+                value = value.args[0]
+                continue
+            break
+        return value, tuple(wrappers)
+
+    def _string_mapping_entries(self, value):
+        if not isinstance(value, ast.Dict):
+            return None
+        entries = []
+        for key, item in zip(value.keys, value.values):
+            values = item.elts if isinstance(item, ast.Tuple) else (item,)
+            if not (
+                isinstance(key, ast.Constant)
+                and isinstance(key.value, str)
+                and all(
+                    isinstance(part, ast.Constant) and isinstance(part.value, str)
+                    for part in values
+                )
+            ):
+                return None
+            entries.append(
+                (
+                    key.value,
+                    tuple(part.value for part in values),
+                    tuple(self._span(part) for part in values),
+                )
+            )
+        return tuple(entries)
+
+    def _string_sequence_argument(self, keyword):
+        value, _ = self._literal_argument(keyword.value, unwrap=False, local=True)
+        tokens = (
+            ()
+            if isinstance(value, ast.Constant) and value.value is None
+            else self._string_sequence_tokens(value, self._literal_strings(value))
+        )
+        return SourceStringSequence(
+            keyword.arg, self._span(keyword.value), self._span(value), tokens
+        )
+
+    def _string_sequence_tokens(self, value, strings):
+        if strings is None:
+            return None
+        return tuple(zip(strings, (self._span(item) for item in value.elts)))
+
+    def assignment_layouts(
+        self,
+        scope=None,
+        *,
+        name=None,
+        resolve_values=False,
+        include_string_tokens=False,
+    ):
         """Return direct binding regions without reparsing the module source."""
         from rope.base import evaluate
 
@@ -1486,6 +1594,7 @@ class SourceBindingIndex:
             if name is not None and all(target != name for target, _ in selected):
                 continue
             value = node.value
+            strings = self._literal_strings(value)
             annotation = getattr(node, "annotation", None)
             root = value
             while isinstance(root, ast.Attribute):
@@ -1513,19 +1622,15 @@ class SourceBindingIndex:
                         if resolve_values and isinstance(root, ast.Name)
                         else None
                     ),
-                    string_sequence=(
-                        tuple(item.value for item in value.elts)
-                        if isinstance(value, (ast.List, ast.Tuple, ast.Set))
-                        and all(
-                            isinstance(item, ast.Constant)
-                            and isinstance(item.value, str)
-                            for item in value.elts
-                        )
-                        else None
-                    ),
+                    string_sequence=strings,
                     type_parameters=tuple(
                         (parameter.name, self._span(parameter))
                         for parameter in getattr(node, "type_params", ())
+                    ),
+                    string_tokens=(
+                        self._string_sequence_tokens(value, strings)
+                        if include_string_tokens
+                        else None
                     ),
                 )
             )
