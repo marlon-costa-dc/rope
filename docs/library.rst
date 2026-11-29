@@ -581,6 +581,15 @@ same-name annotation shadowing remains a separate limitation.
 .. Revision 1.1 (2026-11-29): Marlon Costa
    <marlon.costa@datacosmos.com.br>, Datacosmos.
 
+.. Revision 1.2 (2026-11-29): Marlon Costa
+   <marlon.costa@datacosmos.com.br>, Datacosmos.
+
+Python 3's ``builtins`` module and Rope's legacy ``__builtin__`` identity share
+one native module. Imported builtin members, including aliased ``classmethod``
+and ``staticmethod`` decorators, retain their implicit binding identity for
+semantic matching. A lexically shadowed name still denotes its own declaration;
+other extension modules retain their existing admission rules.
+
 Change Signature with ``ArgumentRemover`` preserves surviving keyword-only
 parameters, their defaults and annotations, and keyword arguments at callers
 when removing a named parameter from one declaration. It accepts indexes in

@@ -487,6 +487,55 @@ class CheckingFinderTest(unittest.TestCase):
         )
         self.assertEqual(1, len(result))
 
+    def test_builtin_decorator_identity_preserves_aliases_and_shadowing(self):
+        cases = (
+            ("", "", "classmethod", True),
+            (
+                "from builtins import classmethod as native_classmethod\n",
+                "",
+                "native_classmethod",
+                True,
+            ),
+            ("import builtins as native\n", "", "native.classmethod", True),
+            (
+                "def classmethod(method):\n    return method\n",
+                "",
+                "classmethod",
+                False,
+            ),
+            (
+                "from builtins import classmethod as native_classmethod\n",
+                "    native_classmethod = lambda method: method\n",
+                "native_classmethod",
+                False,
+            ),
+        )
+        for imports, class_body, decorator, matches_builtin in cases:
+            source = (
+                imports
+                + "class Owner:\n"
+                + class_body
+                + f"    @{decorator}\n"
+                + "    def deliver(cls):\n        return cls\n"
+            )
+            self.mod1.write(source)
+            module = self.project.get_pymodule(self.mod1)
+            first = source.index("@") + 1
+            last = first + len(decorator)
+            for identity in ("__builtin__.classmethod", "builtins.classmethod"):
+                with self.subTest(decorator=decorator, identity=identity, source=source):
+                    finder = similarfinder.SimilarFinder(module)
+                    regions = [
+                        match.get_region()
+                        for match in finder.get_matches(
+                            "${decorator}",
+                            {"decorator": f"name={identity}"},
+                            start=first,
+                            end=source.index("    def deliver"),
+                        )
+                    ]
+                    self.assertEqual([(first, last)] if matches_builtin else [], regions)
+
     def test_checking_equality_of_imported_pynames(self):
         mod2 = testutils.create_module(self.project, "mod2")
         mod2.write(dedent("""\
