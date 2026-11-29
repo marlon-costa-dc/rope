@@ -29,6 +29,29 @@ class ChangeSignatureTest(unittest.TestCase):
         )
         self.assertEqual({"flag": False}, namespace["keep"].__kwdefaults__)
 
+    def test_removing_argument_preserves_keyword_evaluation_order(self):
+        code = dedent("""\
+            events = []
+            def mark(value):
+                events.append(value)
+                return value
+            def keep(unused, value, *, required):
+                return value, required
+            result = keep(unused=0, required=mark("required"), value=mark("value"))
+        """)
+        original = {}
+        exec(code, original)
+        self.assertEqual(["required", "value"], original["events"])
+        self.mod.write(code)
+        signature = change_signature.ChangeSignature(
+            self.project, self.mod, code.index("keep")
+        )
+        self.project.do(signature.get_changes([change_signature.ArgumentRemover(0)]))
+        namespace = {}
+        exec(self.mod.read(), namespace)
+        self.assertEqual(original["result"], namespace["result"])
+        self.assertEqual(original["events"], namespace["events"])
+
     def test_removing_keyword_only_argument_keeps_variadic_bindings(self):
         code = dedent("""\
             def keep(value, *rest, unused=None, required, **options):
