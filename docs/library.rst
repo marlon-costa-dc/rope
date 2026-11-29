@@ -117,11 +117,12 @@ executed by this query.
 ``string_mapping_arguments(callee, position)`` locates a named call's positional
 mapping argument in the existing index.
 
-The optional ``keyword`` names an alternative mapping argument. Supplying it or
-``sequence_keywords`` also matches direct import aliases and members of a bare
-qualifier, returning the call's region and structural scope. For a qualified
-call, ``callee_binding`` identifies the qualifier and ``callee_member`` identifies
-the attribute. Each ``key_regions`` item corresponds to a key in ``entries``.
+The optional ``keyword`` names an alternative mapping argument. A call query
+that supplies ``keyword``, ``sequence_keywords`` or ``argument_selectors`` also
+matches direct import aliases and members of a bare qualifier and returns the
+call's region and structural scope. For a qualified call, ``callee_binding``
+identifies the qualifier and ``callee_member`` identifies the attribute. Each
+``key_regions`` item corresponds to a key in ``entries``.
 The original mapping argument is recorded in ``argument_region`` separately
 from the resolved mapping ``region``, which can be inside a wrapper or at a
 different statement.
@@ -138,6 +139,15 @@ assignment in the same structural scope. When calls share a literal, their
 token regions identify that same source. Consumers decide whether rewriting
 that shared source is safe. Assignment provenance alone does not prove
 exclusive use or rule out mutation in place.
+
+``argument_selectors`` requests original arguments by zero-based position or
+keyword. Each item in ``arguments`` reports the matching selector and expression
+region, a bare name if present, and its native lexical binding. For a call
+expression, ``name`` identifies a bare callee and ``binding`` resolves a bare or
+attribute callee. Other callee shapes retain ``None`` for both fields.
+``call_arity`` gives the counts of positional and keyword expressions, including
+unpacking. For other expressions ``call_arity`` is ``None``. An absent selector
+has no record, and an ambiguous outer call supplies no argument facts.
 
 ``import_layouts()`` exposes imports from that same index, including guarded and
 local imports. Each immutable record retains the statement region, optional

@@ -130,6 +130,53 @@ def test_string_mapping_call_refuses_ambiguous_arguments_without_changing_legacy
         assert ambiguous.callee_binding.imported_name == "install"
 
 
+def test_string_mapping_call_projects_selected_argument_bindings(model_project):
+    source = dedent("""\
+        from library import install
+        namespace = {}
+        def local_globals():
+            return namespace
+        install(__name__, globals(), {'direct': 'value'})
+        install(
+            scope=globals(), label=__name__, mapping={'keyword': 'value'}
+        )
+        install(__name__, namespace, {'foreign': 'value'})
+        install(__name__, local_globals(), {'shadowed': 'value'})
+        install(__name__, globals(1, option=True), {'extra': 'value'})
+        install(*args, mapping={'ambiguous': 'value'})
+    """)
+    pymodule = model_project.get_pymodule(module(model_project, source))
+    index = pymodule.get_source_binding_index()
+    direct, keyword, foreign, shadowed, extra, ambiguous = index.string_mapping_arguments(
+        "install",
+        2,
+        keyword="mapping",
+        argument_selectors=(0, 1, "label", "scope"),
+    )
+    label, namespace = direct.arguments
+    assert label.selector == 0 and namespace.selector == 1
+    assert label.name == "__name__" and label.call_arity is None
+    assert source[slice(*namespace.region)] == "globals()"
+    assert namespace.name == "globals" and namespace.call_arity == (0, 0)
+    assert namespace.binding is pymodule.get_scope().get_name("globals")
+    assert namespace.binding.get_object().builtin is globals
+    assert [argument.selector for argument in keyword.arguments] == ["scope", "label"]
+    assert keyword.arguments[0].binding is namespace.binding
+    assert keyword.arguments[1].binding is label.binding
+
+    assert foreign.arguments[1].name == "namespace"
+    assert foreign.arguments[1].call_arity is None
+    assert foreign.arguments[1].binding is pymodule["namespace"]
+    assert shadowed.arguments[1].binding is pymodule["local_globals"]
+    assert shadowed.arguments[1].call_arity == (0, 0)
+    assert extra.arguments[1].call_arity == (1, 1)
+    assert ambiguous.arguments == ()
+    assert all(
+        result.arguments == ()
+        for result in index.string_mapping_arguments("install", 2, keyword="mapping")
+    )
+
+
 def test_definition_queries_complete_the_same_index_on_body_demand(model_project):
     source = dedent("""\
         class Base:

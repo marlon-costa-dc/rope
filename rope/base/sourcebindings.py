@@ -294,6 +294,17 @@ class SourceStringSequence:
 
 
 @dataclass(frozen=True)
+class SourceCallArgument:
+    """A selected call argument's original region and lexical binding shape."""
+
+    selector: int | str
+    region: tuple[int, int]
+    name: str | None
+    binding: pynames.PyName | None
+    call_arity: tuple[int, int] | None
+
+
+@dataclass(frozen=True)
 class SourceStringMapping:
     """Literal mapping tokens and wrapper provenance from an indexed call."""
 
@@ -307,6 +318,7 @@ class SourceStringMapping:
     callee_member: str | None = None
     sequence_arguments: tuple[SourceStringSequence, ...] = ()
     argument_region: tuple[int, int] | None = None
+    arguments: tuple[SourceCallArgument, ...] = ()
 
 
 class SourceContext:
@@ -1390,15 +1402,23 @@ class SourceBindingIndex:
         return tuple(layouts)
 
     def string_mapping_arguments(
-        self, callee, position, *, keyword=None, sequence_keywords=()
+        self,
+        callee,
+        position,
+        *,
+        keyword=None,
+        sequence_keywords=(),
+        argument_selectors=(),
     ):
         """Read literal mapping arguments through the existing declaration index.
 
-        Supplying a mapping keyword or sequence keywords also selects calls by
-        imported name or a bare qualifier's member and provides source regions.
+        Any keyword option also selects calls by imported name or a bare
+        qualifier's member and provides source regions.
         Ambiguous calls retain their provenance without editable tokens.
         """
-        include_call = keyword is not None or bool(sequence_keywords)
+        include_call = keyword is not None or bool(
+            sequence_keywords or argument_selectors
+        )
         selected = []
         for fragment in self.fragments:
             call = fragment.context.source_node
@@ -1457,9 +1477,45 @@ class SourceBindingIndex:
                         if include_call and argument is not None
                         else None
                     ),
+                    arguments=(
+                        self._selected_call_arguments(call, argument_selectors)
+                        if argument is not None and argument_selectors
+                        else ()
+                    ),
                 )
             )
         return tuple(selected)
+
+    def _selected_call_arguments(self, call, selectors):
+        values = list(enumerate(call.args))
+        values.extend((item.arg, item.value) for item in call.keywords)
+        arguments = []
+        for selector, value in values:
+            if selector not in selectors:
+                continue
+            call_arity = None
+            expression = value
+            if isinstance(value, ast.Call):
+                call_arity = len(value.args), len(value.keywords)
+                expression = value.func
+            arguments.append(
+                SourceCallArgument(
+                    selector,
+                    self._span(value),
+                    expression.id if isinstance(expression, ast.Name) else None,
+                    (
+                        self._argument_binding(expression)
+                        if isinstance(expression, ast.Name)
+                        or (
+                            call_arity is not None
+                            and isinstance(expression, ast.Attribute)
+                        )
+                        else None
+                    ),
+                    call_arity,
+                )
+            )
+        return tuple(arguments)
 
     def _argument_binding(self, node):
         from rope.base import evaluate
