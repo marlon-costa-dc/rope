@@ -51,6 +51,9 @@ dev = [
     'pre-commit>=3.2.0',
     'toml>=0.10.2',
 ]
+upg = [
+    'prek>=0.5.11',
+]
 release = [
     'toml>=0.10.2',
     'twine>=4.0.2',
@@ -62,6 +65,9 @@ exclude = ['ropetest*']
 
 [tool.setuptools.package-data]
 rope = ["py.typed"]
+
+[tool.uv]
+exclude-newer = "7 days"
 
 [tool.black]
 target-version = ['py313']
