@@ -5,6 +5,7 @@ import os
 import shutil
 import sys
 import typing
+from contextlib import closing
 from textwrap import dedent, indent
 
 import pytest
@@ -29,38 +30,38 @@ def alias_project(tmp_path):
     "body",
     ["if (local := str):\n    return local\n", "return (local := str)\n"],
 )
-def test_installed_walrus_keeps_unrelated_bodies_deferred(alias_project, body):
+def test_installed_walrus_keeps_unrelated_bodies_deferred(tmp_path, body):
     source = (
         "class Marker:\n    pass\n"
         "def unused():\n    return [value for value in range(3)]\n"
         "def subject():\n" + indent(body, "    ")
     )
-    resource = alias_project.root.create_file("bindings.py")
-    resource.write(source)
-    module = alias_project.get_pymodule(resource)
+    (tmp_path / "bindings.py").write_text(source, encoding="utf-8")
+    with closing(Project(str(tmp_path))) as project:
+        module = project.get_pymodule(project.get_file("bindings.py"))
 
-    marker = module.get_attribute("Marker")
-    index = module._get_source_binding_index()
-    unused = module.get_ast().body[1]
-    assert id(unused.body[0]) not in index.node_contexts
-    assert marker is module["Marker"]
+        marker = module.get_attribute("Marker")
+        index = module._get_source_binding_index()
+        unused = module.get_ast().body[1]
+        assert id(unused.body[0]) not in index.node_contexts
+        assert marker is module["Marker"]
 
-    subject = module["subject"].get_object()
-    local = subject.get_scope().get_name("local")
-    assert local.get_object() is module.get_scope().get_name("str").get_object()
-    assert evaluate.eval_location(module, source.index("local :=")) is local
-    assert "local" not in module.get_attributes()
-    assert id(unused.body[0]) not in index.node_contexts
+        subject = module["subject"].get_object()
+        local = subject.get_scope().get_name("local")
+        assert local.get_object() is module.get_scope().get_name("str").get_object()
+        assert evaluate.eval_location(module, source.index("local :=")) is local
+        assert "local" not in module.get_attributes()
+        assert id(unused.body[0]) not in index.node_contexts
 
-    assert module.get_source_binding_index() is index
-    assert id(unused.body[0]) in index.node_contexts
-    eager = SourceBindingIndex(module)
-    assert set(index.node_contexts) == set(eager.node_contexts)
-    for key, context in eager.node_contexts.items():
-        actual = index.node_contexts[key]
-        assert actual.role == context.role
-        assert actual.environment.get_kind() == context.environment.get_kind()
-        assert actual.structural_scope is context.structural_scope
+        assert module.get_source_binding_index() is index
+        assert id(unused.body[0]) in index.node_contexts
+        eager = SourceBindingIndex(module)
+        assert set(index.node_contexts) == set(eager.node_contexts)
+        for key, context in eager.node_contexts.items():
+            actual = index.node_contexts[key]
+            assert actual.role == context.role
+            assert actual.environment.get_kind() == context.environment.get_kind()
+            assert actual.structural_scope is context.structural_scope
 
 
 def test_installed_invalid_header_binding_fails_on_every_query(alias_project):
