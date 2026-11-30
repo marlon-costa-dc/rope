@@ -1,5 +1,7 @@
 # __Upcoming release__
 
+# Release 1.15.2+dc.11
+
 <!-- Revision 1.3 · 2026-11-30 · Marlon Costa <marlon.costa@datacosmos.com.br> · Datacosmos -->
 
 - Definition queries defer unrelated function bodies in modules containing
