@@ -21,7 +21,7 @@ jobs:
     - name: Set up Python
       uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
       with:
-        python-version: '3.13'
+        python-version-file: .python-version
     - name: Set up uv
       uses: astral-sh/setup-uv@c771a70e6277c0a99b617c7a806ffedaca235ff9 # v9.0.0
       with:
@@ -36,22 +36,21 @@ jobs:
       run: make test
 
   test:
-    name: Test - ${{ matrix.python-version }} - ${{matrix.os}}
+    name: Test - ${{matrix.os}}
     runs-on: ${{matrix.os}}
     env:
       CODECOV_GPG_FINGERPRINT: 27034E7FDB850E0BBC2C62FF806BB28AED779869
 
     strategy:
       matrix:
-        python-version: ['3.13', '3.14', '3.15.0-rc.1']
         os: [ubuntu-latest, windows-latest, macos-latest]
       fail-fast: false
     steps:
     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-    - name: Set up Python ${{ matrix.python-version }}
+    - name: Set up Python
       uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
       with:
-        python-version: ${{ matrix.python-version }}
+        python-version-file: .python-version
         cache: 'pip'
         cache-dependency-path: 'gha-cache-key.txt'
     - name: Install dependencies
