@@ -113,15 +113,15 @@ On a POSIX system:
 The fork's Makefile owns the physical development environment outside the
 checkout. ``BOOTSTRAP_PYTHON`` selects its interpreter; its default is declared
 in that Makefile. Use the same root Makefile for the checks described below.
-Setup installs the project's ``doc`` and ``dev`` extras. An existing environment
-with another interpreter is rejected before installation.
+Setup installs the project's ``doc``, ``dev`` and ``upg`` extras. An existing
+environment with another interpreter is rejected before installation.
 
 On native Windows, use Python's ``venv`` module to create a separate environment
 outside the checkout, select that environment's interpreter, then run
 ``python -m pip install -e ".[doc,dev]"`` from the checkout root. The native
 ``python -m pytest`` workflow in ``.github/workflows/main.yml`` runs on Windows;
-the POSIX Makefile is not its launcher. Both platforms consume the same project
-extras and test suite.
+the POSIX Makefile is not its launcher. Both platforms share the ``doc`` and
+``dev`` extras and test suite; POSIX setup also installs the ``upg`` tool extra.
 
 The pull-request workflow also runs the complete POSIX Make contract in a
 separate Linux job, in this order::
@@ -141,11 +141,22 @@ Upgrading hook tools
 --------------------
 
 ``make upg`` uses the same physical environment as setup and invokes the native
-pre-commit updater. It updates the repositories declared in
-``.pre-commit-config.yaml``. To select repositories, pass their existing URLs as
-the space-separated ``UPG_REPOS`` argument; each is forwarded to pre-commit's
-``--repo`` option. Review the generated changes, then run the normal check, build
-and test sequence.
+``prek update`` command. Its recipe configures the updater's relative seven-day
+cooldown through ``--cooldown-days`` on every run; Prek owns the clock and tag
+selection. It updates the repositories declared in ``.pre-commit-config.yaml``.
+To select repositories, pass their existing URLs as the space-separated
+``UPG_REPOS`` argument; each is forwarded to Prek's repeatable ``--repo`` option.
+Review the generated changes, then run the normal check, build and test sequence.
+
+Setup installs the optional ``upg`` extra alongside the existing ``doc`` and
+``dev`` extras. The project's native ``[tool.uv]`` configuration applies a rolling
+seven-day package cooldown to the UV resolver, including acquisition of Prek.
+UV uses distribution upload times; Prek uses annotated-tag creation times or
+lightweight-tag commit times. These are relative windows, not fixed dates or
+manually selected pins. UV does not retroactively downgrade installed packages;
+the CI's fresh physical environment proves acquisition under this configuration.
+The upstream matrix keeps its existing ``dev`` extra. The shared YAML, five
+hooks, ``pre_commit`` check/fmt runner and Black configuration reader are unchanged.
 
 The Black action reads its formatter version from that same configuration using
 pre-commit's public ``clientlib.load_config`` reader. It requires one Black entry
@@ -167,7 +178,7 @@ The next PR update repeats generation and must produce no delta. The normal
 Make/package and platform-matrix checks still qualify that new revision and the
 resulting integration merge. Removing the label ends the on-demand maintenance.
 
-.. Revision 2026-11-30.1 — Marlon Costa <marlon.costa@datacosmos.com.br> — Datacosmos.
+.. Revision 2026-11-30.2 — Marlon Costa <marlon.costa@datacosmos.com.br> — Datacosmos.
 
 Submitting pull requests
 ========================

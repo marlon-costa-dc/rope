@@ -34,10 +34,10 @@ setup:
 	else \
 		$(UV) venv --python "$$expected_python" "$(VENV)"; \
 	fi
-	$(UV) pip install --python "$(PYTHON)" $(if $(EDITABLE_MODE),--config-setting 'editable_mode=$(EDITABLE_MODE)') -e '$(CURDIR)[doc,dev]'
+	$(UV) pip install --python "$(PYTHON)" $(if $(EDITABLE_MODE),--config-setting 'editable_mode=$(EDITABLE_MODE)') -e '$(CURDIR)[doc,dev,upg]'
 
 upg:
-	"$(PYTHON)" -m pre_commit autoupdate $(foreach repo,$(UPG_REPOS),--repo "$(repo)")
+	"$(PYTHON)" -m prek update --cooldown-days 7 $(foreach repo,$(UPG_REPOS),--repo "$(repo)")
 
 test:
 	@set -- --cov -v -ra -o cache_dir="$(VENV)/pytest-cache" \
