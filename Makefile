@@ -1,7 +1,7 @@
 VENV := $(shell dirname "$(CURDIR)")/.rope-venvs/$(shell basename "$(CURDIR)")
 PYTHON := $(VENV)/bin/python
 UV ?= uv
-BOOTSTRAP_PYTHON ?= $(strip $(file <$(CURDIR)/.python-version))
+BOOTSTRAP_PYTHON ?= 3.13
 TEST_PROFILE ?=
 TEST_WORKERS ?= 2
 EDITABLE_MODE ?=
