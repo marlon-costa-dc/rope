@@ -38,9 +38,8 @@ class PyCoreTest(unittest.TestCase):
             self.project.get_module('collections.abc')
 
     def test_stdlib_module_election_does_not_cross_origin_shadow(self):
-        import collections.abc
-
         import _collections_abc
+        import collections.abc
 
         resource = testutils.create_module(self.project, '_collections_abc')
         resource.write("raise AssertionError('target code must not execute')\n")
