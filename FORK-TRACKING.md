@@ -10,32 +10,31 @@ Open follow-ups for the `marlon-costa-dc/rope` fork. Update this file whenever a
 
 ## Fork state
 
-- `dc-use` is the downstream integration branch. Use the full producer commit
-  or the artifact SHA-256 when comparing installations. On 2026-11-22 it held
-  every commit of `python-rope/rope:master` (GitHub compare: 0 ahead, 340 behind).
-- The fork's `master` holds only fork CI (`sync-upstream-main.yml`, task
-  checker permission), merged into `dc-use` by #62. The `main` mirror that
-  `sync-upstream-main.yml` should maintain does not exist yet; check the workflow
-  before relying on it.
-- Audit 2026-11-22: all 11 open upstream PRs below are already in `dc-use`
-  (same or equivalent code and tests). New upstream work is cut from
-  `upstream/master` and lands in `dc-use` through its own PR.
-- The newest published release is
-  [1.15.2+dc.9](https://github.com/marlon-costa-dc/rope/releases/tag/1.15.2%2Bdc.9);
-  its release notes name the producer commit. Every later change to `dc-use`
-  ships under a new local version.
+- `dc-use` is the fork's default and integration branch. The upstream
+  integration branch is `python-rope/rope:master`. The fork publishes no
+  `main` or `master` head as of 2026-11-30.
+- [1.15.2+dc.9](https://github.com/marlon-costa-dc/rope/releases/tag/1.15.2%2Bdc.9)
+  is the latest published release as of 2026-11-30. The dc11 candidate
+  reconciles the fork's open PRs with the producer and upstream master at
+  `7821940d`. Track release preparation in fork PR #88 and the Python 3.14
+  rename correction in #89.
 
 ## Upstream contributions
 
-Merged: [#845](https://github.com/python-rope/rope/pull/845),
+Merged: [#906](https://github.com/python-rope/rope/pull/906),
+[#845](https://github.com/python-rope/rope/pull/845),
 [#921](https://github.com/python-rope/rope/pull/921), and
 [#922](https://github.com/python-rope/rope/pull/922).
-[#920](https://github.com/python-rope/rope/pull/920) and
+[#882](https://github.com/python-rope/rope/pull/882),
+[#920](https://github.com/python-rope/rope/pull/920), and
 [#938](https://github.com/python-rope/rope/pull/938) were closed; any upstream
 follow-up should be split by behavior for review.
 
 Open with the maintainers:
 
+- [ ] python-rope/rope#964 — Start autoimport cache workers without forking a threaded process
+- [ ] python-rope/rope#963 — Take the TYPE_CHECKING branch when inferring names
+- [ ] python-rope/rope#962 — Resolve inherited class attributes in C3 order
 - [ ] python-rope/rope#960 — Preserve relative imports and aliases when moving globals (`fix/upstream-move-global-aliases`)
 - [ ] python-rope/rope#919 — Type saveit so decorated members keep their return type (`pr/typed-saveit`)
 - [ ] python-rope/rope#918 — Add match_filter and import_filter hooks to Restructure (`pr/restructure-hooks`)
@@ -44,16 +43,11 @@ Open with the maintainers:
 - [ ] python-rope/rope#909 — Compute scope regions from native AST positions (`pr/scope-regions`)
 - [ ] python-rope/rope#908 — Guard type-hint providers and infer X | Y union annotations (`pr/type-hinting-guards`)
 - [ ] python-rope/rope#907 — Walk positional-only, keyword-only and annotated parameters in patchedast (`pr/signature-tokens`)
-- [ ] python-rope/rope#906 — Find textual occurrence offsets through the tokenizer (`pr/occurrences-tokenizer`)
-- [ ] python-rope/rope#882 — patchedast: locate multi-line f-strings, replacement fields and match-sequence delimiters by parser coordinates (`pr/parser-coordinates`)
 - [ ] python-rope/rope#844 — Fix patchedast aborting on ''' inside a double-quoted f-string (`fix/joinedstr-triple-quote-in-body`)
 
 Planned upstream PRs (behaviour-scoped, cut from `upstream/master`; FLEXT bead
 `flext-2lout`):
 
-- [ ] C3 MRO, split from the closed #920: `get_mro` and the C3 merge with
-  diamond tests; builtin runtime bases; `UnresolvedBase`; type-hint MRO.
-- [ ] `TYPE_CHECKING` branch inference (PEP 484).
 - [ ] Nested-class `MoveClass` with `destination_offset`, then class-method
   transfer (`MoveMethod.get_class_changes`).
 - [ ] `Project(config_files=False)`, `BuiltinModule.get_scope`, and the
@@ -67,7 +61,7 @@ which depends on the fork-only external class data.
 
 <!-- Revision 2026-11-30.2 · Marlon Costa <marlon.costa@datacosmos.com.br> · Datacosmos -->
 
-- Candidate `1.15.2+dc.10` defers unrelated bodies while retaining eager bodies
+- The binding-index change integrated in `9b7bba95` defers unrelated bodies while retaining eager bodies
   containing assignment expressions. Modules that also use future annotations
   retain eager body discovery and annotation scope order. The public index and
   construction failures keep their contracts; no classification shortcut is added.
@@ -85,9 +79,11 @@ which depends on the fork-only external class data.
   producer; no productive repair was present. These intervals locate the next
   investigation boundary but do not isolate index construction or prove this
   candidate's benefit. The installed consumer must supply that evidence.
-- Native CI, installed-wheel regressions, the resulting integration revision and
-  Infra propagation remain acceptance gates. Keep status **IN PROGRESS** until
-  the original facade operation passes with the new installed producer.
+- [Producer CI at 9b7bba95](https://github.com/marlon-costa-dc/rope/actions/runs/46361578798)
+  passed 53 installed-wheel contracts. On 2026-11-30 the flext-infra integration
+  catalog still selected `5cc941b033d49ad710115dd4b2faa352c50b2b7d`.
+  Confirm the dc11 producer SHA in the installed consumer and repeat the
+  facade operation and generation measurements before claiming a speedup.
 
 ## Consumer propagation
 
@@ -96,5 +92,5 @@ through the native generation and upgrade flow. Verify the installed producer
 commit and run the consumer refactorings from the new environment. A lockfile
 alone does not prove what a consumer imports.
 
-Keep historical `datacosmos` and `Sync` refs until dependent locks and residual
-contracts have been reconciled. The MCB lock still refers to `datacosmos`.
+The historical `datacosmos` branch remains published. Reconcile its consumer
+pins before retiring it.
