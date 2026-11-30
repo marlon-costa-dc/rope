@@ -26,25 +26,25 @@ def real_code(source):
     only in offsets.
     """
     collector = codeanalyze.ChangeCollector(source)
-    has_fstring = False
+    has_interpolation = False
     for start, end, matchgroups in ignored_regions(source):
         if source[start] == "#":
             replacement = " " * (end - start)
-        elif "f" in matchgroups.get("prefix", "").lower():
+        elif {"f", "t"}.intersection(matchgroups.get("prefix", "").lower()):
             replacement = None
-            has_fstring = True
+            has_interpolation = True
         else:
             replacement = '"%s"' % (" " * (end - start - 2))
         if replacement is not None:
             collector.add_change(start, end, replacement)
     source = collector.get_changed() or source
-    if has_fstring:
-        # f-strings are left untouched above so their expression parts keep
+    if has_interpolation:
+        # Interpolated strings are left untouched above so their expression parts keep
         # their real offsets, but that leaves any literal or format-spec
         # `()[]{}` text (e.g. the `[` in `f"[{x}"`) sitting in `source`,
         # where the `_parens` pass below would miscount it as a real
         # unmatched bracket and corrupt every following offset. Blank it.
-        source = _blank_fstring_literal_brackets(source)
+        source = _blank_interpolated_literal_brackets(source)
     collector = codeanalyze.ChangeCollector(source)
     parens = 0
     for match in _parens.finditer(source):
@@ -60,8 +60,8 @@ def real_code(source):
     return source.replace("\\\n", "  ").replace("\t", " ").replace(";", "\n")
 
 
-def _blank_fstring_literal_brackets(source):
-    """Blank `()[]{}` chars that are f-string literal/format-spec text.
+def _blank_interpolated_literal_brackets(source):
+    """Blank `()[]{}` chars that are interpolated string literal/format-spec text.
 
     Blanked characters become a single space each, so length and every
     character offset are preserved exactly.
