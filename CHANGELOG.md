@@ -1,5 +1,13 @@
 # __Upcoming release__
 
+# Release 1.15.2+dc.11
+
+- Python 3.14 Rename preserves the source range of names in template-string
+  interpolations, including when literal text contains an unmatched bracket.
+  Adapted from python-rope/rope#915.
+- Regression coverage includes f-string keyword-argument renames, C3 lookup of
+  return and attribute hints, and restructuring an `elif(condition)` clause.
+
 <!-- Revision 1.3 · 2026-11-30 · Marlon Costa <marlon.costa@datacosmos.com.br> · Datacosmos -->
 
 - Definition queries defer unrelated function bodies in modules containing

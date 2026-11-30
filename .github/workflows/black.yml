@@ -1,6 +1,10 @@
 name: Run Black
 
-on: [push, pull_request, workflow_dispatch]
+on:
+  push:
+    branches: [dc-use]
+  pull_request:
+  workflow_dispatch:
 
 permissions:
   contents: read
