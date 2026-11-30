@@ -65,16 +65,26 @@ which depends on the fork-only external class data.
 
 ## Binding-index delivery in progress
 
-<!-- Revision 2026-11-30.1 · Marlon Costa <marlon.costa@datacosmos.com.br> · Datacosmos -->
+<!-- Revision 2026-11-30.2 · Marlon Costa <marlon.costa@datacosmos.com.br> · Datacosmos -->
 
 - Candidate `1.15.2+dc.10` defers unrelated bodies while retaining eager bodies
   containing assignment expressions. Modules that also use future annotations
   retain eager body discovery and annotation scope order. The public index and
   construction failures keep their contracts; no classification shortcut is added.
-- The triggering Infra receipt is CI `46356201714`, job `141640755907`, preview
-  `61cfced56e4125f14e1784e91946dc0dc51ee582`, using producer `5cc941b033d49ad710115dd4b2faa352c50b2b7d`.
-  Its two TypedDict identity lookups consumed 0.875 s cumulatively under the
-  unchanged 2 s budget. These timings do not prove the candidate's performance.
+- Infra CI `46356201714`, job `141640755907`, preview
+  `61cfced56e4125f14e1784e91946dc0dc51ee582`, observed the unchanged 2 s
+  timeout with producer `5cc941b033d49ad710115dd4b2faa352c50b2b7d`.
+  Its native cProfile caller graph crosses unrelated threads; its cumulative
+  timings do not qualify attribution to TypedDict queries or binding indexes.
+- The subsequent inclusive monotonic spans in Infra CI `46359981621`, job
+  `141652727620`, head `6f8c93dbb38003e4f4707e218943a5fb8442f7bf`,
+  preview `0b358840374a038961b8dd823a2445dc2adba090`, measure the original
+  facade call: planning 0.945 s, first model-contract classification 0.746 s,
+  first TypedDict comparison 0.136 s, and normalization 0.029 s
+  (job lines 7233-7274). All 2,655 tests passed in 121.46 s with the old
+  producer; no productive repair was present. These intervals locate the next
+  investigation boundary but do not isolate index construction or prove this
+  candidate's benefit. The installed consumer must supply that evidence.
 - Native CI, installed-wheel regressions, the resulting integration revision and
   Infra propagation remain acceptance gates. Keep status **IN PROGRESS** until
   the original facade operation passes with the new installed producer.
