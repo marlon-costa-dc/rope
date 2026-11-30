@@ -136,6 +136,9 @@ environment outside the checkout, verifies the imported distribution and runs
 the installed public contracts. A failed command stops the job. The existing
 Python and operating-system matrix retains its own full-suite and coverage
 checks; its editable installation does not substitute for this package check.
+The native Make job publishes the shared UV cache for its Git ref. Black and
+hook-upgrade jobs restore that cache and leave publication to the native job,
+preventing concurrent attempts to reserve the same cache key.
 
 Upgrading hook tools
 --------------------
@@ -178,7 +181,7 @@ The next PR update repeats generation and must produce no delta. The normal
 Make/package and platform-matrix checks still qualify that new revision and the
 resulting integration merge. Removing the label ends the on-demand maintenance.
 
-.. Revision 2026-11-30.2 — Marlon Costa <marlon.costa@datacosmos.com.br> — Datacosmos.
+.. Revision 2026-11-30.3 — Marlon Costa <marlon.costa@datacosmos.com.br> — Datacosmos.
 
 Submitting pull requests
 ========================
