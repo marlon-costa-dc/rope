@@ -1424,8 +1424,11 @@ but may defer function bodies until their lexical source is queried. A full publ
 index request or public binding-scope enumeration completes those bodies before
 returning, including nested annotations whose binding parent is the module.
 Body demands include decorators on the body's first declaration. Parsing and native C3
-resolution are unchanged. Modules containing assignment expressions remain eager:
-their nested headers can write bindings into enclosing or global scopes.
+resolution are unchanged. Function bodies containing assignment expressions remain
+eager, including expressions in nested declarations, because those headers can write
+bindings into enclosing or global scopes. Modules with assignment expressions and
+``from __future__ import annotations`` retain eager body discovery to preserve the
+order of module-owned annotation environments. Other function bodies remain deferred.
 
 .. code-block:: python
 

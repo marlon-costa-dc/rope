@@ -2607,7 +2607,19 @@ class SourceBindingIndex:
         self._branch_context = ()
         try:
             self._record(node, body_env, owner, "function-body", depth)
-            if self._defer_bodies:
+            # Future annotations share the module's environment order when
+            # header bindings already require eager body discovery.
+            if self._defer_bodies and (
+                not self.pymodule.requires_header_bindings()
+                or (
+                    not self.future_annotations
+                    and not any(
+                        isinstance(child, ast.NamedExpr)
+                        for statement in node.body
+                        for child in ast.walk(statement)
+                    )
+                )
+            ):
                 self._pending_bodies[id(node)] = (node, body_env, owner, depth)
             else:
                 for statement in node.body:
