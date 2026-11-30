@@ -1,5 +1,14 @@
 # __Upcoming release__
 
+<!-- Revision 1.3 · 2026-11-30 · Marlon Costa <marlon.costa@datacosmos.com.br> · Datacosmos -->
+
+- Definition queries defer unrelated function bodies in modules containing
+  assignment expressions. Bodies containing those expressions, including nested
+  headers, keep their native order and failures; public binding indexes remain
+  complete. Modules with future annotations retain their eager annotation order.
+  The installed wheel contract covers local binding identity, deferred-body
+  completion, annotation scope order and repeatable invalid nonlocal errors.
+
 <!-- Revision 1.2 · 2026-11-29 · Marlon Costa <marlon.costa@datacosmos.com.br> · Datacosmos -->
 
 - Python 3 `builtins` imports retain the same native binding identities as

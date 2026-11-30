@@ -63,6 +63,22 @@ Planned upstream PRs (behaviour-scoped, cut from `upstream/master`; FLEXT bead
 Fork-only, not proposed upstream: `rope/base/externaldata.py` performance (#61),
 which depends on the fork-only external class data.
 
+## Binding-index delivery in progress
+
+<!-- Revision 2026-11-30.1 · Marlon Costa <marlon.costa@datacosmos.com.br> · Datacosmos -->
+
+- Candidate `1.15.2+dc.10` defers unrelated bodies while retaining eager bodies
+  containing assignment expressions. Modules that also use future annotations
+  retain eager body discovery and annotation scope order. The public index and
+  construction failures keep their contracts; no classification shortcut is added.
+- The triggering Infra receipt is CI `46356201714`, job `141640755907`, preview
+  `61cfced56e4125f14e1784e91946dc0dc51ee582`, using producer `5cc941b033d49ad710115dd4b2faa352c50b2b7d`.
+  Its two TypedDict identity lookups consumed 0.875 s cumulatively under the
+  unchanged 2 s budget. These timings do not prove the candidate's performance.
+- Native CI, installed-wheel regressions, the resulting integration revision and
+  Infra propagation remain acceptance gates. Keep status **IN PROGRESS** until
+  the original facade operation passes with the new installed producer.
+
 ## Consumer propagation
 
 Update the Rope pin in FLEXT Infra's codegen configuration and propagate it

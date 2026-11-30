@@ -5,13 +5,15 @@ import os
 import shutil
 import sys
 import typing
+from contextlib import closing
 from textwrap import dedent, indent
 
 import pytest
 
-from rope.base import change, evaluate, pyobjects
+from rope.base import change, evaluate, exceptions, pyobjects
 from rope.base.fscommands import FileSystemCommands
 from rope.base.project import NoProject, Project, get_no_project
+from rope.base.sourcebindings import SourceBindingIndex
 from rope.refactor import patchedast, rename, similarfinder
 
 
@@ -22,6 +24,84 @@ def alias_project(tmp_path):
         yield project
     finally:
         project.close()
+
+
+@pytest.mark.parametrize(
+    "body",
+    ["if (local := str):\n    return local\n", "return (local := str)\n"],
+)
+def test_installed_walrus_keeps_unrelated_bodies_deferred(tmp_path, body):
+    source = (
+        "class Marker:\n    pass\n"
+        "def unused():\n    return [value for value in range(3)]\n"
+        "def subject():\n" + indent(body, "    ")
+    )
+    (tmp_path / "bindings.py").write_text(source, encoding="utf-8")
+    with closing(Project(str(tmp_path))) as project:
+        module = project.get_pymodule(project.get_file("bindings.py"))
+
+        marker = module.get_attribute("Marker")
+        index = module._get_source_binding_index()
+        unused = module.get_ast().body[1]
+        assert id(unused.body[0]) not in index.node_contexts
+        assert marker is module["Marker"]
+
+        subject = module["subject"].get_object()
+        local = subject.get_scope().get_name("local")
+        assert local.get_object() is module.get_scope().get_name("str").get_object()
+        assert evaluate.eval_location(module, source.index("local :=")) is local
+        assert "local" not in module.get_attributes()
+        assert id(unused.body[0]) not in index.node_contexts
+
+        assert module.get_source_binding_index() is index
+        assert id(unused.body[0]) in index.node_contexts
+        eager = SourceBindingIndex(module)
+        assert set(index.node_contexts) == set(eager.node_contexts)
+        for key, context in eager.node_contexts.items():
+            actual = index.node_contexts[key]
+            assert actual.role == context.role
+            assert actual.environment.get_kind() == context.environment.get_kind()
+            assert actual.structural_scope is context.structural_scope
+
+
+def test_installed_invalid_header_binding_fails_on_every_query(alias_project):
+    source = dedent("""\
+        def owner():
+            nonlocal target
+            def inner(value=(target := str)):
+                return value
+    """)
+    resource = alias_project.root.create_file("invalid_bindings.py")
+    resource.write(source)
+    module = alias_project.get_pymodule(resource)
+    for _ in range(2):
+        with pytest.raises(
+            exceptions.RefactoringError,
+            match="Cannot resolve the declared nonlocal source binding",
+        ):
+            module.get_attribute("owner")
+
+
+def test_installed_future_header_bindings_keep_module_scope_order(alias_project):
+    source = dedent("""\
+        from __future__ import annotations
+        def earlier():
+            def inner(value: int):
+                pass
+        def later(value: str):
+            return (local := value)
+    """)
+    resource = alias_project.root.create_file("annotations.py")
+    resource.write(source)
+    module = alias_project.get_pymodule(resource)
+    module.get_attribute("later")
+    tree = module.get_ast()
+    scopes = module.get_scope().get_binding_scopes()
+    assert [scope.get_kind() for scope in scopes] == ["Annotation", "Annotation"]
+    assert [scope.node for scope in scopes] == [
+        tree.body[1].body[0].args.args[0].annotation,
+        tree.body[2].args.args[0].annotation,
+    ]
 
 
 def test_installed_native_capture_region(alias_project):

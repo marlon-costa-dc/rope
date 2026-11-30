@@ -658,9 +658,7 @@ class PyModule(pyobjects.PyModule):
     def _get_source_binding_index(self):
         from rope.base.sourcebindings import SourceBindingIndex
 
-        return SourceBindingIndex(
-            self, _defer_bodies=not self.requires_header_bindings()
-        )
+        return SourceBindingIndex(self, _defer_bodies=True)
 
     @utils.saveit
     def requires_header_bindings(self):
