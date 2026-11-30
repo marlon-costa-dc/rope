@@ -5,11 +5,12 @@ BOOTSTRAP_PYTHON ?= 3.13
 TEST_PROFILE ?=
 TEST_WORKERS ?= 2
 EDITABLE_MODE ?=
+UPG_REPOS ?=
 export PYTHONDONTWRITEBYTECODE :=
 export PYTHONPYCACHEPREFIX := $(VENV)/pycache
 export COVERAGE_FILE := $(VENV)/.coverage
 
-.PHONY: setup test test-file check check-codecov fmt build artifact-check source-ancestry source-fixture
+.PHONY: setup upg test test-file check check-codecov fmt build artifact-check source-ancestry source-fixture
 
 source-fixture:
 	"$(PYTHON)" -m ropetest.source_ancestry_fixtures
@@ -34,6 +35,9 @@ setup:
 		$(UV) venv --python "$$expected_python" "$(VENV)"; \
 	fi
 	$(UV) pip install --python "$(PYTHON)" $(if $(EDITABLE_MODE),--config-setting 'editable_mode=$(EDITABLE_MODE)') -e '$(CURDIR)[doc,dev]'
+
+upg:
+	"$(PYTHON)" -m pre_commit autoupdate $(foreach repo,$(UPG_REPOS),--repo "$(repo)")
 
 test:
 	@set -- --cov -v -ra -o cache_dir="$(VENV)/pytest-cache" \
