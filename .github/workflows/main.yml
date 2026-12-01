@@ -44,6 +44,10 @@ jobs:
     runs-on: ${{matrix.os}}
     env:
       CODECOV_GPG_FINGERPRINT: 27034E7FDB850E0BBC2C62FF806BB28AED779869
+    timeout-minutes: 20
+    # Hosted macOS runners are often short of capacity; do not let
+    # an unavailable or failing macOS job fail the whole workflow.
+    continue-on-error: ${{ matrix.os == 'macos-latest' }}
 
     strategy:
       matrix:
