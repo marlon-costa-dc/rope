@@ -18,6 +18,10 @@ Open follow-ups for the `marlon-costa-dc/rope` fork. Update this file whenever a
   reconciles the fork's open PRs with the producer and upstream master at
   `7821940d`. Track release preparation in fork PR #88 and the Python 3.14
   rename correction in #89.
+- Upstream base: `40f4a841` (python-rope 1.16.0), merged into the fork on
+  2026-12-01 (lane `sync/upstream-1.16.0-20261201`); the fork version stays
+  1.15.2+dc.11. Rename gate: `rope-bench` `rename_email` and `rename_all`
+  run with `-W error` on the lane venv, zero errors.
 
 ## Upstream contributions
 
