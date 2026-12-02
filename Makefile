@@ -122,6 +122,7 @@ CHANGELOG.md: $(ENTRIES) $(ENTRIES:%=FORCE)
 
 FORCE:
 
+docs: export SPHINXBUILD ?= "$(PYTHON)" -m sphinx
 docs:
 	cd docs && $(MAKE) html
 
