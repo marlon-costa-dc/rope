@@ -34,6 +34,8 @@ jobs:
       run: make setup
     - name: Check source
       run: make check
+    - name: Build documentation
+      run: make docs
     - name: Build and verify installed package
       run: make build
     - name: Run complete native suite
@@ -44,6 +46,7 @@ jobs:
     runs-on: ${{matrix.os}}
     env:
       CODECOV_GPG_FINGERPRINT: 27034E7FDB850E0BBC2C62FF806BB28AED779869
+    timeout-minutes: 20
 
     strategy:
       matrix:

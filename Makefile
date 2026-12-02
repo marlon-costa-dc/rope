@@ -86,3 +86,44 @@ build:
 
 artifact-check:
 	"$(PYTHON)" "$(CURDIR)/ropetest/package_artifact_contract.py"
+
+# Upstream changelog and documentation maintenance (bin/changelog.py).
+CHANGELOG = "$(PYTHON)" bin/changelog.py
+ENTRIES != ls changelog.d/[0-9]*.md 2>/dev/null || true
+
+.PHONY: help changelog-add changelog-preview changelog docs release FORCE
+
+help:
+	@echo "make setup                                  create the venv and install rope editable"
+	@echo "make test                                   run the test suite"
+	@echo "make test-file FILE=<path>                  run one test file"
+	@echo "make check                                  run the pre-commit checks"
+	@echo "make fmt                                    run black and isort"
+	@echo "make build                                  build the package and check the artifact"
+	@echo "make artifact-check                         check the built package artifact"
+	@echo "make changelog-add N=<issue/PR> [TEXT=...]  add changelog.d/N.md"
+	@echo "make changelog-preview                     show the next release section"
+	@echo "make changelog                             fold entries into CHANGELOG.md"
+	@echo "make docs                                  build the HTML documentation"
+	@echo "make release                               changelog + docs"
+
+changelog-add:
+	@$(CHANGELOG) add "$$N" "$$TEXT"
+
+changelog-preview:
+	@$(CHANGELOG) preview
+
+changelog: CHANGELOG.md
+
+# Collecting removes the entries, so any entry left means
+# CHANGELOG.md is out of date, whatever the timestamps say.
+CHANGELOG.md: $(ENTRIES) $(ENTRIES:%=FORCE)
+	@$(CHANGELOG) collect
+
+FORCE:
+
+docs: export SPHINXBUILD ?= "$(PYTHON)" -m sphinx
+docs:
+	cd docs && $(MAKE) html
+
+release: changelog docs
