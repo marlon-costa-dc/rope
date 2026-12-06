@@ -89,6 +89,27 @@ which depends on the fork-only external class data.
   Confirm the dc11 producer SHA in the installed consumer and repeat the
   facade operation and generation measurements before claiming a speedup.
 
+## Package named lookup delivery
+
+<!-- Revision 2026-12-06.1 · Marlon Costa <marlon.costa@datacosmos.com.br> · Datacosmos -->
+
+- [Fork PR #94](https://github.com/marlon-costa-dc/rope/pull/94) preserves
+  package submodule precedence and delegates other named lookups to the
+  initializer's existing single-name API. It returns the original binding and
+  leaves full enumeration and project-local invalidation unchanged.
+- Test-only head `b3f274b8aca19fbd48d5fefc7bd2f3b5fff50b40` reproduced the
+  unintended expansion in the [native Make job](https://github.com/marlon-costa-dc/rope/actions/runs/47665803364/job/146133355030)
+  and the Linux, Windows and macOS jobs of the same run. The initializer's
+  explicit alias resolved before the package query failed on the unrelated
+  `pkg/broken.py`. The other new precedence and namespace cases passed.
+- This is a partial-source analysis contract. A lookup that depends on the
+  invalid star source and complete enumeration must still raise its native
+  syntax error. No timing threshold or suppressed error is used as an oracle.
+- Pydantic 2.14.4 exports `BaseModel` through `from .main import *`.
+  This direct-binding change alone does not establish a fix for the timeout
+  observed in [Infra PR #3047](https://github.com/flext-sh/flext-infra/pull/3047).
+  Consumer propagation and qualification remain pending.
+
 ## Consumer propagation
 
 Update the Rope pin in FLEXT Infra's codegen configuration and propagate it

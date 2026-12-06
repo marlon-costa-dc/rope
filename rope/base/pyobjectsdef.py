@@ -739,6 +739,15 @@ class PyPackage(pyobjects.PyPackage):
             result.update(init_object.get_attributes())
         return result
 
+    def get_attribute(self, name):
+        structural = self._get_structural_attributes()
+        if name in structural:
+            return structural[name]
+        init_dot_py = self._get_init_dot_py()
+        if init_dot_py is None:
+            return super().get_attribute(name)
+        return self.pycore.project.get_pymodule(init_dot_py).get_attribute(name)
+
     def _get_child_resources(self):
         result = {}
         for child in self.resource.get_children():
