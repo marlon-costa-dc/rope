@@ -110,6 +110,31 @@ which depends on the fork-only external class data.
   observed in [Infra PR #3047](https://github.com/flext-sh/flext-infra/pull/3047).
   Consumer propagation and qualification remain pending.
 
+## Assignment context delivery
+
+<!-- Revision 2026-12-06.1 · Marlon Costa <marlon.costa@datacosmos.com.br> · Datacosmos -->
+
+- [Fork PR #95](https://github.com/marlon-costa-dc/rope/pull/95) removes the
+  seven-line eager context copy from assignment registration. The inference
+  owner already queries the module's source binding index before consulting
+  that optional field. Explicit constructor contexts remain intact.
+- The native [Infra failure](https://github.com/flext-sh/flext-infra/actions/runs/47663622416/job/146126530435)
+  reaches this eager call while enumerating star-imported names. Its
+  1.331 s measurement covers the entire first orphan phase, not this call.
+  Source inspection identifies redundant work; it does not measure a speedup.
+- Visitor-created assignments leave the optional context field at its default
+  during name enumeration. Value inference resolves the native context when
+  needed. Semantic index errors can appear at that demand point; syntax parsing
+  and the complete public source-index API are unchanged.
+- Existing public regressions retain TYPE_CHECKING provenance, rebinding,
+  annotated aliases, ambiguous branches, foreign AST and source invalidation.
+  No tests, limits, warnings or generated outputs are changed.
+- The preceding #94 merge `54b951c24c1c8afd36e99cdbc95ce6cbc1a015a3`
+  passed all four jobs in [post-merge run 47666742397](https://github.com/marlon-costa-dc/rope/actions/runs/47666742397),
+  including 3,533 native suite tests and 53 installed-wheel contracts.
+  This separate producer change and the installed Infra consumer still require
+  their own qualification before the timeout can be closed.
+
 ## Consumer propagation
 
 Update the Rope pin in FLEXT Infra's codegen configuration and propagate it
