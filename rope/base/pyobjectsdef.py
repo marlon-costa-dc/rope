@@ -1068,13 +1068,6 @@ class _ScopeVisitor(_ExpressionVisitor):
             pyname = replacement
         if isinstance(pyname, pynamesdef.AssignedName):
             if assignment is not None:
-                node = assignment.type_hint or assignment.ast_node
-                context = (
-                    self.get_module()._get_source_binding_index().context_for_node(node)
-                )
-                assignment.branch_context = (
-                    context.branch_context if context is not None else None
-                )
                 pyname.assignments.append(assignment)
             self.names[name] = pyname
 
