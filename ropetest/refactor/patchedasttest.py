@@ -938,7 +938,7 @@ class PatchedASTTest(unittest.TestCase):
         checker.check_region("AsyncFunction", 0, len(source) - 1)
         checker.check_children(
             "AsyncFunction",
-            ["async", " ", "def", " ", "f", "", "(", "", "arguments", "", ")", " ", "->", " ", NameConstant, "", ":", "\n    ", "Pass"],
+            ["async", " ", "def", " ", "f", "", "(", "", "arguments", "", ")", " ", "->", " ", "Constant", "", ":", "\n    ", "Pass"],
         )
 
     def test_dict_node(self):
@@ -2424,12 +2424,6 @@ class _ResultChecker:
         search = Search()
         ast.call_for_nodes(self.ast, search)
         return search.result
-
-    def check_region(self, text, start, end):
-        node = self._find_node(text)
-        if node is None:
-            self.test_case.fail("Node <%s> cannot be found" % text)
-        self.test_case.assertEqual((start, end), node.region)
 
     def check_children(self, text, children):
         node = self._find_node(text)
