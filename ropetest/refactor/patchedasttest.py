@@ -938,7 +938,7 @@ class PatchedASTTest(unittest.TestCase):
         checker.check_region("AsyncFunction", 0, len(source) - 1)
         checker.check_children(
             "AsyncFunction",
-            ["async", " ", "def", " ", "f", "", "(", "", "arguments", "", ")", " ", "->", " ", NameConstant, "", ":", "\n    ", "Pass"],
+            ["async", " ", "def", " ", "f", "", "(", "", "arguments", "", ")", " ", "->", " ", "Constant", "", ":", "\n    ", "Pass"],
         )
 
     def test_dict_node(self):
