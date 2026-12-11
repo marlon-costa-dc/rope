@@ -395,15 +395,15 @@ class Project(_Project):
         returns None if it can not be found
         """
         for src in self.get_source_folders():
-            module = _find_module_in_folder(src, modname)
+            module = _find_module_in_folders([src], modname)
             if module is not None:
                 return module
         for src in self.get_python_path_folders():
-            module = _find_module_in_folder(src, modname)
+            module = _find_module_in_folders([src], modname)
             if module is not None:
                 return module
         if folder is not None:
-            module = _find_module_in_folder(folder, modname)
+            module = _find_module_in_folders([folder], modname)
             if module is not None:
                 return module
         return None
