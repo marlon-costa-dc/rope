@@ -34,3 +34,39 @@ python bench/corpus.py <source-tree> bench/corpus/stdlib
 python bench/bench_rope.py --corpus stdlib --repeats 2
 ROUNDS=3 bench/autoresearch.sh   # FLEXT corpus, load-gated
 ```
+
+## Lever L1: annotation-root walk cache (kept)
+
+`SourceBindingIndex.quoted_annotation_references` used to walk the whole
+module AST once per queried name to find annotation roots. It now walks once
+per index, storing each root with its string constants; a name only checks
+the cached strings. Same references, fewer walks.
+
+- Function level (in-process, 10 names on `email/_header_value_parser.py`,
+  5 interleaved rounds): old 0.131 s (MAD 0.002), new 0.013 s on the first
+  query and 0.000 s afterwards, 65.8 MAD.
+- End to end (`rename_all` A/B interleaved, 3 rounds): new 8.83 s vs old
+  6.85 s medians, per-run spread 5.6-11.6 s - inconclusive under the shared
+  host load. Kept because it strictly removes work (identical results) and
+  the full suite passes.
+
+## Negative: deferred-body materialization memo (L2)
+
+Already the behavior: `_materialize_body` pops its key from
+`_pending_bodies`, so each deferred body is walked at most once per index.
+Nothing to change; no lever.
+
+## Negative: sharing the parent SourceContext (L3)
+
+Every recorded context owns its `source_node`; a parent context is never
+identical to a child's. Sharing would change the recorded identity, so the
+lever is rejected by semantics, not by cost.
+
+## Negative: inference memo (L4, blocked)
+
+One `analyze40` run makes 196,876 `AssignedName.get_object` calls with only
+5,308 distinct `(pyname, branch_context, read_node, initial_binding)` keys:
+97.3 % duplicates, the top key repeated 31,320 times. A memo needs an
+invalidation model for conclusions set during the same pass (a cached
+unknown would regress precision); upstream #959 only versions dynamic
+return observations. Not landed; needs the invalidation design first.

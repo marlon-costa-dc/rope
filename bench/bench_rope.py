@@ -82,6 +82,7 @@ def scenario_rescan(rope, corpus):
         finally:
             project.close()
         return errors
+
     return timed(run, 5)
 
 
@@ -101,6 +102,7 @@ def scenario_parse(rope, corpus):
         finally:
             project.close()
         return errors
+
     return timed(run, 3)
 
 
@@ -120,6 +122,7 @@ def scenario_analyze(rope, corpus):
         finally:
             project.close()
         return errors
+
     return timed(run, 2)
 
 
@@ -172,6 +175,7 @@ def scenario_occurrences(rope, corpus):
         finally:
             project.close()
         return errors
+
     return timed(run, 3)
 
 
@@ -209,6 +213,7 @@ def scenario_rename(rope, corpus):
         finally:
             project.close()
         return errors
+
     return timed(run, 3)
 
 
@@ -259,6 +264,7 @@ def scenario_findit(rope, corpus):
         finally:
             project.close()
         return errors
+
     return timed(run, 3)
 
 
@@ -298,23 +304,82 @@ def scenario_assist(rope, corpus):
         finally:
             project.close()
         return errors
+
     return timed(run, 3)
 
 
 AUTOIMPORT_MODULES = [
-    "json", "email", "http", "logging", "unittest", "difflib", "asyncio",
-    "collections", "pathlib", "dataclasses", "typing", "functools", "argparse",
-    "ast", "base64", "csv", "datetime", "decimal", "enum", "gzip", "hashlib",
-    "hmac", "html", "inspect", "ipaddress", "mimetypes", "operator", "pickle",
-    "queue", "random", "re", "shutil", "socket", "sqlite3", "ssl", "string",
-    "subprocess", "tarfile", "tempfile", "textwrap", "threading", "time",
-    "traceback", "uuid", "xml", "zipfile", "zlib", "platform",
+    "json",
+    "email",
+    "http",
+    "logging",
+    "unittest",
+    "difflib",
+    "asyncio",
+    "collections",
+    "pathlib",
+    "dataclasses",
+    "typing",
+    "functools",
+    "argparse",
+    "ast",
+    "base64",
+    "csv",
+    "datetime",
+    "decimal",
+    "enum",
+    "gzip",
+    "hashlib",
+    "hmac",
+    "html",
+    "inspect",
+    "ipaddress",
+    "mimetypes",
+    "operator",
+    "pickle",
+    "queue",
+    "random",
+    "re",
+    "shutil",
+    "socket",
+    "sqlite3",
+    "ssl",
+    "string",
+    "subprocess",
+    "tarfile",
+    "tempfile",
+    "textwrap",
+    "threading",
+    "time",
+    "traceback",
+    "uuid",
+    "xml",
+    "zipfile",
+    "zlib",
+    "platform",
 ]
 
 AUTOIMPORT_QUERIES = [
-    "join", "split", "Message", "Path", "dump", "load", "Event", "Thread",
-    "deque", "datetime", "Decimal", "Enum", "GzipFile", "md5", "HTMLParser",
-    "inspect", "IPv4Address", "floor", "guess_type", "itemgetter",
+    "join",
+    "split",
+    "Message",
+    "Path",
+    "dump",
+    "load",
+    "Event",
+    "Thread",
+    "deque",
+    "datetime",
+    "Decimal",
+    "Enum",
+    "GzipFile",
+    "md5",
+    "HTMLParser",
+    "inspect",
+    "IPv4Address",
+    "floor",
+    "guess_type",
+    "itemgetter",
 ] * 2
 
 
@@ -331,7 +396,9 @@ def scenario_autoimport(rope, corpus):
         dbdir.mkdir(parents=True)
         project = make_project(rope, corpus, "autoimport")
         try:
-            autoimport = AutoImport(project, observe=False, underlined=False, memory=True)
+            autoimport = AutoImport(
+                project, observe=False, underlined=False, memory=True
+            )
             autoimport.generate_modules_cache(modules=list(AUTOIMPORT_MODULES))
             for query in AUTOIMPORT_QUERIES:
                 try:
@@ -345,6 +412,7 @@ def scenario_autoimport(rope, corpus):
         finally:
             project.close()
         return errors
+
     return timed(run, 2)
 
 
@@ -370,7 +438,9 @@ def top_level_names(modules):
             name = getattr(child, "name", None)
             if isinstance(name, str) and name:
                 counts[name] = counts.get(name, 0) + source.count(name)
-    return [name for name, _ in sorted(counts.items(), key=lambda item: (-item[1], item[0]))]
+    return [
+        name for name, _ in sorted(counts.items(), key=lambda item: (-item[1], item[0]))
+    ]
 
 
 def flext_occurrence_targets(project, modules, names, limit=40):
@@ -413,7 +483,9 @@ def scenario_flext(corpus_root, repeats=1):
     edit_seen = False
     errors = 0
     for _ in range(max(1, repeats)):
-        project = rope.base.project.Project(str(corpus_root), ropefolder=str(SCRATCH / "flext"))
+        project = rope.base.project.Project(
+            str(corpus_root), ropefolder=str(SCRATCH / "flext")
+        )
         metrics = {
             "walk_s": 0.0,
             "resolve_s": 0.0,
@@ -443,7 +515,9 @@ def scenario_flext(corpus_root, repeats=1):
 
             names = top_level_names(modules)
             start = time.perf_counter()
-            for resource, name, pyname in flext_occurrence_targets(project, modules, names):
+            for resource, name, pyname in flext_occurrence_targets(
+                project, modules, names
+            ):
                 try:
                     finder = occurrences.create_finder(project, name, pyname)
                     sum(1 for _ in finder.find_occurrences(resource=resource))
@@ -461,7 +535,9 @@ def scenario_flext(corpus_root, repeats=1):
             metrics["restructure_s"] = time.perf_counter() - start
 
             start = time.perf_counter()
-            autoimport = AutoImport(project, observe=False, underlined=False, memory=True)
+            autoimport = AutoImport(
+                project, observe=False, underlined=False, memory=True
+            )
             try:
                 autoimport.generate_modules_cache(modules=module_names)
                 for query in [name.split(".")[-1] for name in names[:40]]:
@@ -521,8 +597,8 @@ def main(argv=None):
     )
     args = parser.parse_args(argv)
 
-    import rope.base.project  # noqa: F401  (ensures rope.base is attached)
     import rope
+    import rope.base.project  # noqa: F401  (ensures rope.base is attached)
 
     SCRATCH.mkdir(parents=True, exist_ok=True)
     corpus = CORPUS_ROOT / args.corpus
@@ -538,7 +614,9 @@ def main(argv=None):
         import corpus as corpus_module
 
         identity = corpus_module.freeze(source, corpus)
-        print(f"[bench] froze {args.corpus} from {source} ({identity})", file=sys.stderr)
+        print(
+            f"[bench] froze {args.corpus} from {source} ({identity})", file=sys.stderr
+        )
 
     results = {}
     meta = {
