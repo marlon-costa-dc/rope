@@ -5,6 +5,56 @@ instead, see changelog.d/README.md.
 
 # __Upcoming release__
 
+# Release 1.15.2+dc.12
+
+- #94 Resolve explicit package exports through the initializer's named lookup, so
+  unrelated star imports do not block an already declared binding. Preserve
+  submodule precedence and native errors during dependent lookup and enumeration.
+  (@marlon-costa-dc)
+- #95 Avoid computing assignment branch contexts solely to register names.
+  Value inference resolves the authoritative context when needed, preserving
+  explicit contexts and the complete public source-index API. (@marlon-costa-dc)
+- #96 Repair the upstream-master merge: `Project` keeps a single
+  module-resolution implementation from `_Project`, so stdlib aliases such as
+  `collections.abc` and `os.path` resolve again, and the merge-duplicated test
+  methods are reconciled. (@marlon-costa-dc)
+- #223 Add regression tests for restructuring and patchedast with `elif(` written without a space (@mcepl)
+- #815, #816 Add regression test for inlining a variable in a
+  module that contains a Python 3.12 f-string with nested quotes
+  (`f'{''}'`); the bug itself was fixed by #906. (@sgtBurns7)
+- #827, #892 Fix inlining parameters used as indices in subscript
+  assignments (@SAY-5)
+- #692, #893 Fix AttributeNotFoundError when changing the signature
+  of a constructor whose class is defined inside a function (@SAY-5)
+- #906 Find textual occurrence offsets through the tokenizer (@marlon-costa-dc)
+- #744, #968 Refuse to inline methods decorated with
+  `abc.abstractmethod`: Inline Method now raises a
+  `RefactoringError` instead of copying the abstract method's
+  placeholder body into its call sites. (@Aschenbath)
+- #369, #969 Keep imports referenced by string (quoted) type
+  annotations when organizing imports. Names in `Literal` values
+  and `Annotated` metadata are not treated as references.
+  (@Aschenbath)
+- #969 Give `async def` bodies their own scope when organizing
+  imports, as for `def`: an import shadowed by a local variable
+  inside an `async def` is now correctly removed. (@Aschenbath)
+- #985 Collect changelog entries from `changelog.d/` instead of
+  editing `CHANGELOG.md` directly, so that pull requests no longer
+  conflict with each other on the top of the changelog. Add yours
+  with `python bin/changelog.py <N>`, see `changelog.d/README.md`.
+  (@mcepl)
+- #987 Stop emitting a spurious `DeprecationWarning: Delete once
+  deprecated functions are gone` on every `Project()` construction;
+  the marker had been mistakenly left on the live, private
+  `Project._init_source_folders` since 2014. (@mcepl)
+- #912, #990 Include keyword arguments in class headers (such as
+  `metaclass=...`) in patched AST regions, so expression matching
+  finds them. (@itisrmk)
+- #912, #991 Include function return annotations in patched AST
+  regions, so expression matching finds them and an annotation
+  holding a parenthesis inside a string no longer raises
+  MismatchedTokenError. (@itisrmk)
+
 # Release 1.15.2+dc.11
 
 - Python 3.14 Rename preserves the source range of names in template-string
