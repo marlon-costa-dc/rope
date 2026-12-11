@@ -2425,12 +2425,6 @@ class _ResultChecker:
         ast.call_for_nodes(self.ast, search)
         return search.result
 
-    def check_region(self, text, start, end):
-        node = self._find_node(text)
-        if node is None:
-            self.test_case.fail("Node <%s> cannot be found" % text)
-        self.test_case.assertEqual((start, end), node.region)
-
     def check_children(self, text, children):
         node = self._find_node(text)
         if node is None:
