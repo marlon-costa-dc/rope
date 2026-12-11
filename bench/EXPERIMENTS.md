@@ -70,3 +70,18 @@ One `analyze40` run makes 196,876 `AssignedName.get_object` calls with only
 invalidation model for conclusions set during the same pass (a cached
 unknown would regress precision); upstream #959 only versions dynamic
 return observations. Not landed; needs the invalidation design first.
+
+## Negative: saveit wrapper key cache (L5)
+
+Not a lever: `saveit._wrapper` builds no key. It caches one instance
+attribute per decorated function (`_<funcname>`, first call wins) and each
+call costs two attribute lookups. There is no key to cache; the profile time
+under it belongs to the wrapped functions.
+
+## Negative: _infer_assignment_path memo (L6, blocked)
+
+One `analyze40` run makes 96,594 `_infer_assignment_path` calls with only
+6,370 distinct `(pyname, index, context, strict, read_point)` keys: 93.4 %
+duplicates, the top key repeated 1,760 times. Same blocker as L4: the result
+depends on conclusions set during the same pass, so a memo needs an
+invalidation model before it can be admitted.
