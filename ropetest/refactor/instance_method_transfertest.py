@@ -468,22 +468,34 @@ class InstanceMethodTransferTest(unittest.TestCase):
         target = self._load_runtime_module("destination").Target
         self.assertIs(target.execute._handler_config, int)
 
-    def _move_from_lazy_facade(self, **options) -> None:
-        self._write_delegating_handlers(
-            "    @staticmethod\n"
-            "    def handler(command):\n"
-            "        return Handlers._declare(command)\n"
-        )
-        facade = testutils.create_module(self.project, "facade")
-        facade.write(
-            dedent("""\
-                def __getattr__(name):
-                    import handlers
-                    return getattr(handlers, name)
-            """)
-        )
-        source = dedent("""\
-            from facade import h
+    def _resolve_lazy_binding(self, scope, node):
+        if isinstance(node, ast.Name) and node.id == "h":
+            return self.project.get_pymodule(self.handlers).get_attribute("h")
+        if isinstance(node, ast.Attribute):
+            base = self._resolve_lazy_binding(scope, node.value)
+            return base.get_object().get_attributes().get(node.attr)
+        return evaluate.eval_node(scope, node)
+
+    def _move_declared(self, declaration: str, *, lazy: bool, resolve=True) -> None:
+        self._write_delegating_handlers(declaration)
+        resources = [self.handlers, self.source, self.destination]
+        options = {}
+        if lazy:
+            facade = self.project.root.get_child("facade.py") if (
+                self.project.root.has_child("facade.py")
+            ) else testutils.create_module(self.project, "facade")
+            facade.write(
+                dedent("""\
+                    def __getattr__(name):
+                        import handlers
+                        return getattr(handlers, name)
+                """)
+            )
+            resources.append(facade)
+            if resolve:
+                options["resolve_binding"] = self._resolve_lazy_binding
+        source = dedent(f"""\
+            from {"facade" if lazy else "handlers"} import h
 
             class Legacy:
                 @h.handler(command=int)
@@ -500,7 +512,7 @@ class InstanceMethodTransferTest(unittest.TestCase):
                 self.destination,
                 self.destination.read().index("Target") + 1,
                 receiver_rewrites={},
-                resources=[self.handlers, facade, self.source, self.destination],
+                resources=resources,
                 **options,
             )
         )
@@ -529,24 +541,104 @@ class InstanceMethodTransferTest(unittest.TestCase):
         self.assertEqual(self.destination.read(), before)
 
     def test_the_given_resolver_proves_a_lazily_exported_factory(self) -> None:
-        def resolve_binding(scope, node):
-            if isinstance(node, ast.Name) and node.id == "h":
-                return self.project.get_pymodule(self.handlers).get_attribute("h")
-            if isinstance(node, ast.Attribute):
-                base = resolve_binding(scope, node.value)
-                return base.get_object().get_attributes().get(node.attr)
-            return evaluate.eval_node(scope, node)
-
-        self._move_from_lazy_facade(resolve_binding=resolve_binding)
+        self._move_declared(
+            "    @staticmethod\n"
+            "    def handler(command):\n"
+            "        return Handlers._declare(command)\n",
+            lazy=True,
+        )
         self.assertIn("from facade import h", self.destination.read())
         target = self._load_runtime_module("destination").Target
         self.assertEqual(target().execute(4), 4)
         self.assertIs(target.execute._handler_config, int)
 
+    def test_every_return_of_every_factory_is_proven(self) -> None:
+        static = "    @staticmethod\n"
+        head = static + "    def handler(command):\n"
+        good = "return Handlers._declare(command)\n"
+        rebuilt = static + "    def _second(command):\n        " + good
+        wrapped = (
+            "    @wrapped\n"
+            + static
+            + "    def _wrapped(command):\n"
+            + "        def decorate(func):\n"
+            + '            setattr(func, "_handler_config", command)\n'
+            + "            return func\n"
+            + "        return decorate\n"
+        )
+        branch = head + "        if command is int:\n            {}\n        " + good
+        refused = {
+            "other factory first": branch.format("return other(command)"),
+            "None first": branch.format("return None"),
+            "bare return": branch.format("return"),
+            "unknown name first": branch.format("return missing(command)"),
+            "no return at the end": (
+                head + "        if command is not int:\n            " + good
+            ),
+            "wrapped factory": (
+                wrapped + head + "        return Handlers._wrapped(command)\n"
+            ),
+            "context manager target": (
+                head
+                + "        with Handlers._declare(command) as result:\n"
+                + "            return result\n"
+            ),
+            "global result": (
+                head
+                + "        global result\n"
+                + "        result = other(command)\n"
+                + "        return result\n"
+            ),
+            "asynchronous": head.replace("def", "async def") + "        " + good,
+        }
+        moved = {
+            "same decorator twice": branch.format("return Handlers._declare(int)"),
+            "both branches": (
+                head
+                + "        if command is int:\n            "
+                + good
+                + "        else:\n            "
+                + good
+            ),
+            "local result": (
+                head
+                + "        result = Handlers._declare(command)\n"
+                + "        return result\n"
+            ),
+            "other path raises": (
+                head
+                + "        if command:\n            "
+                + good
+                + "        raise ValueError(command)\n"
+            ),
+            "three steps": (
+                rebuilt + head + "        return Handlers._second(command)\n"
+            ),
+        }
+        target = self.destination.read()
+        for lazy in (False, True):
+            for label, declaration in {**refused, **moved}.items():
+                with self.subTest(label, lazy=lazy):
+                    self.destination.write(target)
+                    if label in refused:
+                        with self.assertRaises(exceptions.RefactoringError):
+                            self._move_declared(declaration, lazy=lazy)
+                        self.assertEqual(self.destination.read(), target)
+                    else:
+                        self._move_declared(declaration, lazy=lazy)
+                        moved_class = self._load_runtime_module("destination").Target
+                        self.assertEqual(moved_class().execute(4), 4)
+
     def test_refuses_a_lazily_exported_factory_without_a_resolver(self) -> None:
         before = self.destination.read()
         with self.assertRaises(exceptions.RefactoringError):
-            self._move_from_lazy_facade()
+            self._move_declared(
+                "    @staticmethod\n"
+                "    def handler(command):\n"
+                "        return Handlers._declare(command)\n",
+                lazy=True,
+                resolve=False,
+            )
         self.assertEqual(self.destination.read(), before)
 
     def test_refuses_a_delegated_factory_that_is_not_proven(self) -> None:
