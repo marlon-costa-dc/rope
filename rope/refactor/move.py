@@ -691,6 +691,10 @@ class MoveMethod:
                 and isinstance(node, ast.Name)
                 and scope.get_names().get(node.id) is binding
                 and scope.parent.lookup(node.id) is not binding
+                and not any(
+                    isinstance(item, ast.Nonlocal) and node.id in item.names
+                    for item in ast.walk(scope.pyobject.get_ast())
+                )
             ):
                 return cls._returned_decorator(
                     assignments[0].ast_node, scope, resolve_binding, followed
@@ -719,9 +723,11 @@ class MoveMethod:
             for item in cls._walk_scope(factory.get_ast())
             if isinstance(item, ast.Return)
         ]
-        if any(item.get_ast() is not decorators[0].get_ast() for item in decorators):
+        if not decorators or any(
+            item.get_ast() is not decorators[0].get_ast() for item in decorators
+        ):
             raise exceptions.RefactoringError(
-                "Decorator factory returns more than one decorator."
+                "Decorator factory does not return exactly one decorator."
             )
         return decorators[0]
 

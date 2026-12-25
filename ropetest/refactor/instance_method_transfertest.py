@@ -589,6 +589,22 @@ class InstanceMethodTransferTest(unittest.TestCase):
                 + "        result = other(command)\n"
                 + "        return result\n"
             ),
+            "only raises": head + "        raise ValueError(command)\n",
+            "step that only raises": (
+                static
+                + "    def _broken(command):\n        raise ValueError(command)\n"
+                + head
+                + "        return Handlers._broken(command)\n"
+            ),
+            "nonlocal result": (
+                head
+                + "        result = Handlers._declare(command)\n"
+                + "        def replace():\n"
+                + "            nonlocal result\n"
+                + "            result = other(command)\n"
+                + "        replace()\n"
+                + "        return result\n"
+            ),
             "asynchronous": head.replace("def", "async def") + "        " + good,
         }
         moved = {
