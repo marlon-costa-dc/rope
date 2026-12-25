@@ -120,6 +120,53 @@ instead, see changelog.d/README.md.
   match classes, `Project.get_pymodule` and `get_pycore`, and
   `PyCore.extension_modules`. `Project.get_resource` now returns
   `File | Folder` for a type checker. (@marlon-costa-dc)
+- #120 An annotation of a method now sees a `def`, `class` or `import` that an
+  earlier `if`, `while`, `try`, `for`, `with` or `match` block of the class body
+  binds. Rope used to resolve such a name to the module and changed the
+  annotation. The name is now ambiguous: rename refuses, and a move leaves the
+  annotation as it is. (@marlon-costa-dc)
+- #122 Rename refuses a name that belongs to a module outside the project, such
+  as `getcwd` in `os.getcwd()` or `json` in `from json import dumps` and
+  `import json as j`. It used to write code that fails. Renaming the variable of
+  a plain `import json` now writes `import json as new` instead of `import new`.
+  Projects listed in `python_path` still follow a rename. (@marlon-costa-dc)
+- #122 Rename follows an import whose variable also has a fallback value, as in
+  `try: import mod as np` with `except ImportError: np = None`. Renaming the
+  module or a name in it used to leave that import and its uses unchanged.
+  (@marlon-costa-dc)
+- #122 Move and local-to-field refuse a variable that only a `global` statement
+  names with a `RefactoringError`; they used to raise `AttributeError`.
+  (@marlon-costa-dc)
+- #123 The constructor of `File` and the `project` argument of `Restructure` have
+  type annotations, so a strict type checker accepts `File(project, "a.py")`.
+  (@marlon-costa-dc)
+- #125 Adding or organizing imports keeps the comment lines directly above an
+  import with that import; they used to stay behind, below the imports. When
+  organizing removes an unused import, it also removes those comment lines.
+  Comments above the first import stay at the top. (@marlon-costa-dc)
+- #126 An annotation inside an `if`, `try`, `with` or `match` block of a
+  class body no longer counts the bindings of a later statement or of another
+  branch. Renaming a module-level name now reaches such an annotation instead
+  of being refused. A walrus nested in a class statement now counts as a
+  possible binding, and `del name.attribute` no longer counts as `del name`.
+  (@marlon-costa-dc)
+- #128 A rename now changes the entries of a literal module-level `__all__`
+  that name the renamed object: in its own module, in the modules that import
+  it, and in a package whose submodule is renamed. Without `docs=True` Rope
+  used to leave the old name there, so `from module import *` failed after the
+  rename. Other strings keep their text. An entry split in literals with
+  different quotes, or with a comment between them, keeps the old name; so does
+  one whose package gives the submodule through `__getattr__`.
+  (@marlon-costa-dc)
+- #131 An expression in a class body now reads each name where it stands. In
+  `x: A = 1`, `z = A`, `A = A`, a default, a decorator or the header of an
+  `if`, a name that the class binds only later comes from the module, so a
+  rename changes it instead of leaving the old name. A rename is refused when
+  either one may be read. An annotation after an `if` whose branches all bind
+  the name, or in the `else` of a loop, is no longer ambiguous. A star import
+  now takes a name that its module writes through `global`, or lists in
+  `__all__`. Renaming a class attribute that an import binds works again.
+  (@marlon-costa-dc)
 
 # Release 1.15.2+dc.13
 
