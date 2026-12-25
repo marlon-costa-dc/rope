@@ -1034,6 +1034,7 @@ def test_change_signature_follows_a_class_held_by_a_declared_variable(project):
         ("from base import B\nwith open('a'): B = None\n", True),
         ("try: from base import B\nexcept ImportError: B = None\n", True),
         ("try: from base import B\nexcept OSError: ...\nelse: B = None\n", True),
+        ("try: from no import B\nexcept ImportError: from base import B\n", True),
     ],
 )
 def test_an_assignment_that_always_runs_leaves_nothing_of_an_import(
