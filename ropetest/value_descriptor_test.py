@@ -6,6 +6,7 @@ import pytest
 
 from rope.base import libutils
 from rope.base.project import Project
+from rope.refactor.rename import Rename
 
 SOURCE = dedent("""\
     def native(value):
@@ -105,59 +106,91 @@ def test_attribute_write_index_tracks_recaptured_native_source(tmp_path):
         project.close()
 
 
+FUNCTION_ATTRIBUTES = dedent("""\
+    class First:
+        pass
+    class Second:
+        pass
+    def give(value):
+        return value
+    def one():
+        pass
+    def two():
+        pass
+""")
+
+
 @pytest.mark.parametrize(
-    "source",
+    "writes",
     [
+        pytest.param("one.kind = give(First)", id="call"),
         pytest.param(
-            """\
-            def clean(text):
-                return text
-            def read():
-                pass
-            read.__doc__ = clean(read.__doc__)
-            selected = read
-            """,
-            id="value-reads-its-own-attribute",
+            "one.kind = First\none.kind = give(one.kind)", id="reads-itself-in-a-call"
+        ),
+        pytest.param("one.kind = First\none.kind = one.kind", id="reads-itself"),
+        pytest.param(
+            "kind = First\none.kind = kind\nkind = Second", id="name-bound-again"
         ),
         pytest.param(
-            """\
-            class Kind:
-                pass
-            def make():
-                return Kind
-            def read():
-                pass
-            read.kind = make()
-            selected = read.kind
-            """,
-            id="value-calls-a-function-of-the-module",
+            "two.kind = First\none.kind = two.kind\ntwo.kind = Second",
+            id="attribute-written-again",
         ),
         pytest.param(
-            """\
-            class Kind:
-                pass
-            class Later:
-                pass
-            def read():
-                pass
-            target = Kind
-            read.kind = target
-            target = Later
-            selected = read.kind
-            """,
-            id="later-assignment-to-a-name-the-value-reads",
+            "one.kind = Second\ntwo.kind = First\none.old = one.kind\n"
+            "one.kind = two.kind\ntwo.kind = one.old",
+            id="swap",
+        ),
+        pytest.param(
+            "two.kind = First\ndef read():\n    return two.kind\n"
+            "one.kind = read()\ntwo.kind = Second",
+            id="function-that-reads-an-attribute",
+        ),
+        pytest.param(
+            "kind = Second\none.get = lambda: kind\nkind = First\none.kind = one.get()",
+            id="lambda-reads-the-last-binding",
         ),
     ],
 )
-def test_function_attribute_value_agrees_with_python(tmp_path, source):
-    source = dedent(source)
+def test_function_attribute_write_follows_the_source_order(tmp_path, writes):
+    source = f"{FUNCTION_ATTRIBUTES}{writes}\nselected = one.kind\n"
     namespace = {}
     exec(source, namespace)
+    assert namespace["selected"] is namespace["First"]
     project = Project(str(tmp_path), ropefolder=None)
     try:
         scope = libutils.get_string_scope(project, source)
-        assert len(scope.get_scopes()) == source.count("class ") + source.count("def ")
-        selected = scope["selected"].get_object()
-        assert selected.get_name() == namespace["selected"].__name__
+        assert scope["selected"].get_object() is scope["First"].get_object()
+    finally:
+        project.close()
+
+
+def test_function_attribute_that_calls_its_module_keeps_the_scopes(tmp_path):
+    source = dedent("""\
+        def clean(text):
+            return text
+        def read():
+            pass
+        read.__doc__ = clean(read.__doc__)
+    """)
+    project = Project(str(tmp_path), ropefolder=None)
+    try:
+        scope = libutils.get_string_scope(project, source)
+        assert [inner.pyobject.get_name() for inner in scope.get_scopes()] == [
+            "clean",
+            "read",
+        ]
+    finally:
+        project.close()
+
+
+def test_rename_in_a_module_whose_attribute_reads_itself(tmp_path):
+    project = Project(str(tmp_path), ropefolder=None)
+    try:
+        module = project.root.create_file("subject.py")
+        module.write("def target():\n    pass\ntarget.x = 1\ntarget.x = target.x\n")
+        project.do(Rename(project, module, 4).get_changes("renamed"))
+        assert module.read() == (
+            "def renamed():\n    pass\nrenamed.x = 1\nrenamed.x = renamed.x\n"
+        )
     finally:
         project.close()
