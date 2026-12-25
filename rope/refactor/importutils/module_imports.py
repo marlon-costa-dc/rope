@@ -5,7 +5,6 @@ from typing import List, Union
 from rope.base import ast, exceptions, pynames, pynamesdef, pyobjects, utils
 from rope.refactor.importutils import actions, importinfo
 
-
 # PEP 263: only valid on the first two lines of a file
 _CODING_LINE = re.compile(r"[ \t\f]*#.*?coding[:=][ \t]*[-\w.]+")
 
@@ -763,7 +762,9 @@ class _GlobalImportFinder:
         line = _SharedLine(start)
         for node in nodes:
             # The last statement keeps what ends the line, such as a comment
-            stop = (end,) if node is nodes[-1] else (node.end_lineno, node.end_col_offset)
+            stop = (
+                (end,) if node is nodes[-1] else (node.end_lineno, node.end_col_offset)
+            )
             text = self._get_segment(node.lineno, node.col_offset, *stop)
             if isinstance(node, (ast.Import, ast.ImportFrom)):
                 statement = self._add_import(node, end + 1, text, blank_lines)

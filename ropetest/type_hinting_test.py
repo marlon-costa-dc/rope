@@ -2,7 +2,7 @@ import sys
 import unittest
 from textwrap import dedent, indent
 
-from rope.base import builtins, pyobjects
+from rope.base import builtins, libutils, pyobjects
 from rope.base.oi.type_hinting import evaluate, utils
 from rope.contrib.codeassist import code_assist
 from ropetest import testutils
@@ -872,6 +872,30 @@ class DocstringReturnHintingTest(AbstractHintingTest):
 
 def fix_indents(hint):
     return indent(hint, " " * 12).strip()
+
+
+class UnassignedSuperAttributeTest(AbstractHintingTest):
+    """A base may bind a name without assigning a value to it"""
+
+    def _check(self, base):
+        code = f"{base}class Child(Base):\n    value = unknown\nChild.value\n"
+        scope = libutils.get_string_scope(self.project, code)
+        value = scope["Child"].get_object()["value"]
+        self.assertIs(value.get_object(), pyobjects.get_unknown())
+
+    def test_annotation_without_a_value(self):
+        self._check(
+            "class Base:\n    def __init__(self):\n        self.value: int\n"
+        )
+
+    def test_augmented_assignment_only(self):
+        self._check(
+            "class Base:\n    def __init__(self):\n        self.value += 1\n"
+        )
+
+    @testutils.only_for_versions_higher("3.12")
+    def test_type_alias(self):
+        self._check("class Base:\n    type value = int\n")
 
 
 class AbstractAssignmentHintingTest(AbstractHintingTest):

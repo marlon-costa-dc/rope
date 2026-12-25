@@ -1,3 +1,5 @@
+import functools
+
 import rope.base.builtins
 import rope.base.codeanalyze
 import rope.base.evaluate
@@ -10,6 +12,7 @@ from rope.base import (
     exceptions,
     fscommands,
     nameanalyze,
+    pynames,
     pynamesdef,
     pyobjects,
     utils,
@@ -618,6 +621,8 @@ class PyModule(pyobjects.PyModule):
         self.source_code = source
         self.star_imports = []
         self._external_writes_recorded = False
+        # Writes to the attributes of this module's functions, not yet applied.
+        self._attribute_writes = []
         self.visitor_class = _GlobalVisitor
         self.coding = fscommands.read_str_coding(self.source_code)
         super().__init__(pycore, node, resource)
@@ -642,6 +647,21 @@ class PyModule(pyobjects.PyModule):
         except UnicodeDecodeError as e:
             raise exceptions.ModuleSyntaxError(filename, 1, "%s" % (e.reason))
         return source_code, ast_node
+
+    def _get_structural_attributes(self):
+        attributes = super()._get_structural_attributes()
+        if self._attribute_writes and self.structural_attributes is not None:
+            # A written value may need the scopes of this module, which exist
+            # only from here on. In source order, each value sees the writes
+            # above it and none below.
+            writes, self._attribute_writes = self._attribute_writes, []
+            try:
+                for write in writes:
+                    write()
+            except BaseException:
+                self._attribute_writes = writes
+                raise
+        return attributes
 
     @utils.prevent_recursion(lambda: {})
     def _create_concluded_attributes(self):
@@ -1067,6 +1087,31 @@ class _ExpressionVisitor(ast.RopeNodeVisitor):
         self.visit(node.value)
 
 
+def _read_names(expression):
+    """Return the names that `expression` reads at once and in lambda bodies
+
+    The third item tells whether it calls something, which may run a lambda.
+    """
+    at_once, in_lambdas = set(), set()
+    calls = False
+    pending = [(expression, at_once, frozenset())]
+    while pending:
+        node, names, parameters = pending.pop()
+        if isinstance(node, ast.Name):
+            if node.id not in parameters:
+                names.add(node.id)
+        elif isinstance(node, ast.Lambda):
+            pending.append((node.args, names, parameters))
+            own = {arg.arg for arg in ast.walk(node.args) if isinstance(arg, ast.arg)}
+            pending.append((node.body, in_lambdas, parameters | own))
+        else:
+            calls = calls or isinstance(node, ast.Call) and names is at_once
+            pending.extend(
+                (child, names, parameters) for child in ast.iter_child_nodes(node)
+            )
+    return at_once, in_lambdas, calls
+
+
 class _AssignVisitor(ast.RopeNodeVisitor):
     def __init__(self, scope_visitor):
         self.scope_visitor = scope_visitor
@@ -1119,31 +1164,79 @@ class _AssignVisitor(ast.RopeNodeVisitor):
         ):
             return
         if visitor.depth != 1 or len(self.assigned_targets) != 1:
-            function.assigned_attributes[node.attr] = self._unresolved_attribute(
-                function, node, "conditional or chained assignment"
+            value = functools.partial(
+                self._unresolved_attribute,
+                function,
+                node,
+                "conditional or chained assignment",
             )
+        else:
+            at_once, in_lambdas, calls = _read_names(self.assigned_ast)
+            if isinstance(self.assigned_ast, ast.Lambda):
+                # Its body runs only when something calls the attribute.
+                at_once -= in_lambdas
+                calls = False
+            value = functools.partial(
+                self._written_value,
+                function,
+                node,
+                self.assigned_ast,
+                {name: self._binding(name) for name in at_once},
+                {
+                    name: self._binding(name)
+                    for name in in_lambdas
+                    if calls or name in at_once
+                },
+            )
+
+        def write():
+            function.assigned_attributes[node.attr] = value()
             function.attributes.set(None)
-            return
+
+        visitor.owner_object._attribute_writes.append(write)
+
+    def _binding(self, name):
+        """Return what binds `name` so far, with its number of assignments"""
+        pyname = self.scope_visitor.names.get(name)
+        return pyname, len(getattr(pyname, "assignments", ()))
+
+    def _written_value(self, function, target, assigned_ast, read, uncertain):
+        """Infer the value of an attribute write, once the module is visited
+
+        Both `read` and `uncertain` map names in the value to their
+        `_binding()` at the write. The first are read at the write. The second
+        may also be read later, by a lambda. A name that only a later call of
+        a lambda reads is in neither, and has the last binding of the module.
+        """
+        from rope.base.sourcebindings import SourceValueName
+
+        visitor = self.scope_visitor
+        names = dict(visitor.names)
+        for name, (pyname, _) in read.items():
+            if pyname is None:
+                names.pop(name, None)
+            elif isinstance(pyname, pynamesdef.AssignedName):
+                names[name] = SourceValueName(
+                    pyname, pyname.get_object(read_node=assigned_ast)
+                )
+            else:
+                names[name] = pyname
+        for name, binding in uncertain.items():
+            if binding != self._binding(name):
+                # The name is bound again, so it has no single value.
+                names[name] = pynames.UnboundName()
         builtins_scope = rope.base.pyscopes.Scope(
             visitor.pycore, rope.base.builtins.builtins, None
         )
-        scope = rope.base.pyscopes.TemporaryScope(
-            visitor.pycore, builtins_scope, visitor.names
-        )
+        scope = rope.base.pyscopes.TemporaryScope(visitor.pycore, builtins_scope, names)
         scope.pyobject = visitor.owner_object
-        value = rope.base.evaluate.eval_node(scope, self.assigned_ast)
+        value = rope.base.evaluate.eval_node(scope, assigned_ast)
         if value is None:
-            function.assigned_attributes[node.attr] = self._unresolved_attribute(
-                function, node, "unresolved assignment value"
+            return self._unresolved_attribute(
+                function, target, "unresolved assignment value"
             )
-            function.attributes.set(None)
-            return
-        from rope.base.sourcebindings import SourceValueName
-
-        function.assigned_attributes[node.attr] = SourceValueName(
-            value, value.get_object()
-        )
-        function.attributes.set(None)
+        source = value.source_pyname if isinstance(value, SourceValueName) else value
+        return SourceValueName(source, value.get_object())
 
     @staticmethod
     def _unresolved_attribute(function, target, reason):
