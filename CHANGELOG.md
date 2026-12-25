@@ -154,7 +154,22 @@ instead, see changelog.d/README.md.
   that name the renamed object: in its own module, in the modules that import
   it, and in a package whose submodule is renamed. Without `docs=True` Rope
   used to leave the old name there, so `from module import *` failed after the
-  rename. Other strings keep their text. (@marlon-costa-dc)
+  rename. Other strings keep their text. An entry split in literals with
+  different quotes, or with a comment between them, keeps the old name; so does
+  one whose package gives the submodule through `__getattr__`.
+  (@marlon-costa-dc)
+- #131 An expression in a class body now reads each name where it stands. In
+  `x: A = 1`, `z = A`, `A = A`, a default, a decorator or the header of an
+  `if`, a name that the class binds only later comes from the module, so a
+  rename changes it instead of leaving the old name. A rename is refused when
+  either one may be read. An annotation after an `if` whose branches all bind
+  the name, or in the `else` of a loop, is no longer ambiguous. A star import
+  now takes a name that a function of its module writes through `global`, when
+  the module calls that function in a statement of its own or lists the name in
+  `__all__`. Renaming a class attribute that an import binds works again. A name
+  that an assignment outside any block always replaces, as in
+  `from a import B` and then `B = None`, no longer has the imported object.
+  (@marlon-costa-dc)
 - #132 `SourceBindingIndex.class_layout()` gains `docstring`, the region of the
   string that documents the class, or `None` for a class without one.
   (@marlon-costa-dc)

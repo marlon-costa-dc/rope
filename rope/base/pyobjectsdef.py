@@ -679,7 +679,8 @@ class PyModule(pyobjects.PyModule):
         declaration alone does not prove that the name is written.
 
         The second item holds the names that the module may lack once it is
-        imported. A class body runs with the module, unlike a function.
+        imported. A class body runs with the module, unlike a function that no
+        statement of the module calls.
         """
         if "global" not in self.source_code:
             return {}, frozenset()
@@ -702,7 +703,98 @@ class PyModule(pyobjects.PyModule):
                     node, (ast.FunctionDef, ast.AsyncFunctionDef)
                 )
                 pending.extend((child, runs) for child in ast.iter_child_nodes(node))
-        return result, frozenset(result.keys() - executed)
+        certain = executed | self._get_written_globals()
+        return result, frozenset(result.keys() - certain)
+
+    def _get_written_globals(self):
+        """Return the ``global`` names that importing the module always writes.
+
+        Only a call that is a statement of the module, or of a function that
+        such a call runs, counts, and only the direct statements of the
+        function. A literal ``__all__`` promises the names that it lists and
+        hides the others.
+        """
+        body = self.get_ast().body
+        exported = None
+        for node in body:
+            if isinstance(node, ast.Assign) and any(
+                isinstance(target, ast.Name) and target.id == "__all__"
+                for target in node.targets
+            ):
+                exported = None
+                if isinstance(node.value, (ast.List, ast.Tuple)) and all(
+                    isinstance(item, ast.Constant) for item in node.value.elts
+                ):
+                    exported = {item.value for item in node.value.elts}
+        if exported is not None:
+            return exported
+        functions = {}
+        unsure = set()
+        for node in ast.walk(self.get_ast()):
+            if isinstance(node, ast.FunctionDef):
+                if (
+                    node in body
+                    and node.name not in functions
+                    and not node.decorator_list
+                    and not self._yields(node)
+                ):
+                    functions[node.name] = node
+                else:
+                    unsure.add(node.name)
+            elif isinstance(node, (ast.AsyncFunctionDef, ast.ClassDef)):
+                unsure.add(node.name)
+            elif isinstance(node, ast.arg):
+                unsure.add(node.arg)
+            elif isinstance(node, (ast.Import, ast.ImportFrom)):
+                unsure.update(
+                    functions.keys()
+                    & {alias.asname or alias.name for alias in node.names}
+                )
+            elif isinstance(node, ast.Name) and isinstance(
+                node.ctx, (ast.Store, ast.Del)
+            ):
+                if isinstance(node.ctx, ast.Del) or node.id in functions:
+                    unsure.add(node.id)
+        written = set()
+        pending = [body]
+        while pending:
+            shared = set()
+            for node in pending.pop():
+                if not isinstance(node, (ast.FunctionDef, ast.ClassDef)) and any(
+                    isinstance(part, (ast.Return, ast.Raise)) for part in ast.walk(node)
+                ):
+                    break
+                if isinstance(node, ast.Global):
+                    shared.update(node.names)
+                elif isinstance(node, ast.Assign):
+                    written.update(
+                        target.id
+                        for target in node.targets
+                        if isinstance(target, ast.Name) and target.id in shared
+                    )
+                elif isinstance(node, (ast.Import, ast.ImportFrom)):
+                    written.update(
+                        shared.intersection(
+                            alias.asname or alias.name.split(".")[0]
+                            for alias in node.names
+                        )
+                    )
+                elif (
+                    isinstance(node, ast.Expr)
+                    and isinstance(node.value, ast.Call)
+                    and isinstance(node.value.func, ast.Name)
+                    and node.value.func.id not in unsure
+                ):
+                    called = functions.pop(node.value.func.id, None)
+                    if called is not None:
+                        pending.append(called.body)
+        return written - unsure
+
+    @staticmethod
+    def _yields(function):
+        return any(
+            isinstance(node, (ast.Yield, ast.YieldFrom)) for node in ast.walk(function)
+        )
 
     def _create_scope(self):
         return rope.base.pyscopes.GlobalScope(self.pycore, self)
@@ -1211,7 +1303,27 @@ class _ScopeVisitor(_ExpressionVisitor):
         if isinstance(pyname, pynamesdef.AssignedName):
             if assignment is not None:
                 pyname.assignments.append(assignment)
+                if pyname.pre_assignment_binding is not None and self._always_assigns(
+                    self.owner_object.get_ast().body, assignment.ast_node
+                ):
+                    pyname.is_binding_replaced = True
             self.names[name] = pyname
+
+    def _always_assigns(self, statements, value):
+        """Tell whether a statement that always runs assigns `value`
+
+        The body of a ``with`` does not count: its context manager may hide an
+        exception that comes before the assignment.
+        """
+        return any(
+            (
+                self._always_assigns(statement.finalbody, value)
+                if isinstance(statement, (ast.Try, ast.TryStar))
+                else isinstance(statement, (ast.Assign, ast.AnnAssign))
+                and statement.value is value
+            )
+            for statement in statements
+        )
 
     def _update_evaluated(
         self, targets, assigned, evaluation="", eval_type=False, type_hint=None
