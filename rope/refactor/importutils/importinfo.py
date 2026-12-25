@@ -3,8 +3,6 @@ import tokenize
 from abc import ABC, abstractmethod
 from typing import List, Optional, Protocol, Tuple
 
-from rope.base import ast
-
 
 class ImportStatement:
     """Represent an import in a module
@@ -28,6 +26,8 @@ class ImportStatement:
         self.new_start = None
         self.blank_lines = blank_lines
         self.leading_comments = []
+        # Set when other statements share the logical line of this one
+        self.shared_line = None
 
     def _get_import_info(self):
         return self._import_info
@@ -57,11 +57,7 @@ class ImportStatement:
         name and leaves with it. Any other comment belongs to the statement.
         """
         statement = self.import_info.get_import_statement()
-        if (
-            self.import_info.is_empty()
-            or "#" not in self.main_statement
-            or not self._is_alone_on_its_lines()
-        ):
+        if self.import_info.is_empty() or "#" not in self.main_statement:
             return statement
         comments = _ImportComments(self.main_statement, self._main_names)
         names = self.import_info.names_and_aliases
@@ -83,13 +79,6 @@ class ImportStatement:
         start = f"  {comments.start}" if comments.start else ""
         return "\n".join([f"{head} import ({start}", *body, f"){end}"])
 
-    def _is_alone_on_its_lines(self):
-        """Whether no other statement shares a line with this one"""
-        try:
-            return len(ast.parse(self.main_statement.strip()).body) == 1
-        except SyntaxError:
-            return False
-
     def empty_import(self):
         self.import_info = ImportInfo.get_empty_import()
 
@@ -104,9 +93,8 @@ class ImportStatement:
         return self.new_start
 
     def is_changed(self):
-        return self._is_changed or (
-            self.new_start is not None or self.new_start != self.start_line
-        )
+        """Whether the names differ from the ones in the source"""
+        return self._is_changed
 
     def accept(self, visitor):
         return visitor.dispatch(self)
