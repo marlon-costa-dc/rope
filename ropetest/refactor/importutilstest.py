@@ -587,13 +587,26 @@ class ImportUtilsTest(unittest.TestCase):
             ("# -*- coding: utf-8 -*-\n", "x = 1\n"),
             ("#!/usr/bin/env python\n# coding: utf-8\n", "\nx = 1\n"),
             ("# License\n# vim: set fileencoding=utf-8 :\n", "x = 1\n"),
+            ("\n# coding: utf-8\n", "x = 1\n"),
             ("", "# About x\nx = 1\n"),
+            ("", "x = dict(\n# encoding=utf-8\na=1)\n"),
+            ("", "x = 1\n# coding: utf-8\ny = 2\n"),
             ("", ""),
         ):
             with self.subTest(head=head, rest=rest):
                 self.assertEqual(
                     head + added + rest, self._add_another_func(head + rest)
                 )
+
+    def test_adding_an_import_below_a_last_line_without_a_newline(self):
+        added = "from pkg1.mod1 import another_func\n"
+        for pull_to_top in (True, False):
+            for source in ("#!/usr/bin/env python", "# coding: utf-8", '"""Doc."""'):
+                with self.subTest(pull_to_top=pull_to_top, source=source):
+                    self.project.prefs["pull_imports_to_top"] = pull_to_top
+                    self.assertEqual(
+                        source + "\n" + added, self._add_another_func(source)
+                    )
 
     def test_splitting_an_import_keeps_its_names_above_their_uses(self):
         self.project.prefs["split_imports"] = True

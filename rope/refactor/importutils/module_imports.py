@@ -177,6 +177,8 @@ class ModuleImports:
         result.extend(after_removing[first_non_blank:first_import])
         # Writing imports
         sorted_imports = sorted(imports, key=self._get_location)
+        if sorted_imports and result and not result[-1].endswith("\n"):
+            result[-1] += "\n"
         for stmt in sorted_imports:
             if stmt != sorted_imports[0]:
                 result.append("\n" * stmt.blank_lines)
@@ -297,11 +299,15 @@ class ModuleImports:
             # Above the docstring, the import would turn it into a plain string
             return self._line_after_docstring()
         lines = self.pymodule.lines
-        for lineno in range(min(2, lines.length()), 0, -1):
+        result = 1
+        for lineno in range(1, min(2, lines.length()) + 1):
             line = lines.get_line(lineno)
             if _CODING_LINE.match(line) or (lineno == 1 and line.startswith("#!")):
-                return lineno + 1
-        return 1
+                result = lineno + 1
+            elif line.strip() and not line.lstrip().startswith("#"):
+                # Below code, a comment does not declare the encoding (PEP 263)
+                break
+        return result
 
     def _line_after_docstring(self):
         """The line after the docstring and the statements that share its line"""
@@ -434,7 +440,7 @@ class ModuleImports:
             first_line = get_first_decorator_or_function_start_line(nodes[lineno])
             lineno = self.pymodule.logical_lines.logical_line_in(first_line)[0]
         else:
-            lineno = self.pymodule.lines.length()
+            lineno = len(self._get_source_lines()) + 1
 
         return lineno - _count_blank_lines(
             self.pymodule.lines.get_line, lineno - 1, 1, -1
