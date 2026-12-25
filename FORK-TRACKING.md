@@ -35,9 +35,10 @@ Open follow-ups for the `marlon-costa-dc/rope` fork. Update this file whenever a
   `3ca750b8` on 2026-12-11 (merge commit `92917598` of the fork). The fork
   version is 1.15.2+dc.14.
 - Rename gate, run on 2026-12-24 with 1.15.2+dc.14:
-  `python -W error bench/bench_rope.py --corpus stdlib` over the 5,365 files of
-  the Python 3.13.18 standard library returned 0, and `rename_email` and
-  `rename_all` reported zero errors.
+  `python -W error bench/bench_rope.py --corpus stdlib` returned 0, and
+  `rename_email` and `rename_all` reported zero errors. The corpus was the
+  library folder of Python 3.13.18 on the release host: 5,365 files, 540 of the
+  standard library and 4,825 of the packages installed in its `dist-packages`.
 
 ## Fork CI execution
 
@@ -84,8 +85,7 @@ Open with the maintainers:
 - [ ] python-rope/rope#907 — Walk positional-only, keyword-only and annotated parameters in patchedast (`pr/signature-tokens`)
 - [ ] python-rope/rope#844 — Fix patchedast aborting on ''' inside a double-quoted f-string (`fix/joinedstr-triple-quote-in-body`)
 
-Planned upstream PRs (behaviour-scoped, cut from `upstream/master`; FLEXT bead
-`flext-2lout`):
+Planned upstream PRs (behaviour-scoped, cut from `upstream/master`):
 
 - [ ] Nested-class `MoveClass` with `destination_offset`, then class-method
   transfer (`MoveMethod.get_class_changes`).

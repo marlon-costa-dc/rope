@@ -940,8 +940,9 @@ class _InlineFunctionCallsForModuleHandle:
             name = occurrence.get_import_name()
             if name is not None and name.binds and name.pyname is not name.bound:
                 raise exceptions.RefactoringError(
-                    "Cannot inline a function imported into a variable with other"
-                    " values in <file: %s, offset: %d>" % (self.resource.path, start)
+                    "Cannot inline a function imported into a variable that has other"
+                    " values or a global or nonlocal declaration"
+                    " in <file: %s, offset: %d>" % (self.resource.path, start)
                 )
             return
         # the function is referenced outside an import statement

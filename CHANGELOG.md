@@ -106,16 +106,19 @@ instead, see changelog.d/README.md.
   is renamed: under `global join`, `from mod import join` becomes
   `from mod import new as join` or `from mod import join as new`. Change
   signature also changes the calls outside a function that imports the changed
-  function under `global`. Inline refuses a variable that another scope writes,
-  and a function that is imported into a variable with other values.
-  (@marlon-costa-dc)
+  function under `global`. Inline refuses a variable that another scope names in
+  a `global` or `nonlocal` declaration, and a function whose import writes a
+  variable with such a declaration or with other values. (@marlon-costa-dc)
 - #118 `restructure.replace` now rewrites expressions; it used to return the
   source unchanged for them. A relative import in a module without a resource
   is an unknown object instead of an `AttributeError`. A path-like project root
   reaches `fscommands` as text, so `Project(Path("/"))` works. `is_python_file`
   answers for a file outside every project that is not a Python file; it used to
-  raise `AttributeError`. The public members of resources, matches,
-  `Restructure` and `Project` have type annotations. (@marlon-costa-dc)
+  raise `AttributeError`. More public members have type annotations: the
+  constructors of `Project`, `Resource` and `Folder`, and the options of the
+  `Restructure` constructor; `get_resource`, `get_pymodule` and `get_pycore` of
+  a project; `parent`, `is_folder`, `get_child` and `has_child` of resources;
+  and `get_ast` and `get_region` of matches. (@marlon-costa-dc)
 
 # Release 1.15.2+dc.13
 
