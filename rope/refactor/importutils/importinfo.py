@@ -1,5 +1,9 @@
+import io
+import tokenize
 from abc import ABC, abstractmethod
 from typing import List, Optional, Protocol, Tuple
+
+from rope.base import ast
 
 
 class ImportStatement:
@@ -19,6 +23,7 @@ class ImportStatement:
         self.main_statement = main_statement
         self._import_info = None
         self.import_info = import_info
+        self._main_names = import_info.names_and_aliases
         self._is_changed = False
         self.new_start = None
         self.blank_lines = blank_lines
@@ -39,10 +44,51 @@ class ImportStatement:
     import_info = property(_get_import_info, _set_import_info)
 
     def get_import_statement(self):
-        if self._is_changed or self.main_statement is None:
+        if self.main_statement is None:
             return self.import_info.get_import_statement()
-        else:
-            return self.main_statement
+        if self._is_changed:
+            return self._get_changed_statement()
+        return self.main_statement
+
+    def _get_changed_statement(self):
+        """Write the new names and keep the comments of the old statement
+
+        A comment on the line of a name, or alone above it, belongs to that
+        name and leaves with it. Any other comment belongs to the statement.
+        """
+        statement = self.import_info.get_import_statement()
+        if (
+            self.import_info.is_empty()
+            or "#" not in self.main_statement
+            or not self._is_alone_on_its_lines()
+        ):
+            return statement
+        comments = _ImportComments(self.main_statement, self._main_names)
+        names = self.import_info.names_and_aliases
+        head, separator, _ = statement.partition(" import ")
+        if not separator or ("*", None) in names:
+            kept = [comments.start, *comments.last, comments.end]
+            return "  ".join([statement, *filter(None, kept)])
+        body = []
+        for pair in names:
+            above, beside = comments.pop_name(pair, names)
+            body.extend(f"    {comment}" for comment in above)
+            name, alias = pair
+            line = f"    {name} as {alias}," if alias else f"    {name},"
+            body.append("  ".join([line, *beside]))
+        body.extend(f"    {comment}" for comment in comments.last)
+        end = f"  {comments.end}" if comments.end else ""
+        if not comments.start and not any("#" in line for line in body):
+            return statement + end
+        start = f"  {comments.start}" if comments.start else ""
+        return "\n".join([f"{head} import ({start}", *body, f"){end}"])
+
+    def _is_alone_on_its_lines(self):
+        """Whether no other statement shares a line with this one"""
+        try:
+            return len(ast.parse(self.main_statement.strip()).body) == 1
+        except SyntaxError:
+            return False
 
     def empty_import(self):
         self.import_info = ImportInfo.get_empty_import()
@@ -64,6 +110,74 @@ class ImportStatement:
 
     def accept(self, visitor):
         return visitor.dispatch(self)
+
+
+class _ImportComments:
+    """The comments of an import statement by the part they belong to
+
+    `start` follows the opening parenthesis, `last` holds the comments alone
+    after every name, and `end` follows the statement. The others go with a name.
+    """
+
+    def __init__(self, statement, names):
+        self.start = ""
+        self.end = ""
+        self.last = []
+        self._above = {}
+        self._lines = []
+        line_names = []
+        above = []
+        position = 0
+        first_row = 0
+        previous = ""
+        inside = False
+        in_name = False
+        for token in tokenize.generate_tokens(io.StringIO(statement).readline):
+            if token.type == tokenize.COMMENT:
+                if not inside and (token.start[0] == first_row or not line_names):
+                    self.end = token.string
+                elif token.line.lstrip().startswith("#"):
+                    above.append(token.string)
+                elif line_names or position:
+                    named = line_names or [names[position - 1]]
+                    self._lines.append((token.string, named))
+                else:
+                    self.start = token.string
+            elif token.type in (tokenize.NL, tokenize.NEWLINE):
+                line_names = []
+            elif token.string == "(" and previous == "import":
+                inside = True
+                first_row = token.start[0]
+            elif token.string in (",", ")") and inside:
+                position += in_name
+                in_name = False
+                inside = token.string != ")"
+            elif inside and token.type == tokenize.NAME:
+                pair = names[position]
+                if not in_name and above:
+                    self._above.setdefault(pair, []).extend(above)
+                    above = []
+                in_name = True
+                if pair not in line_names:
+                    line_names.append(pair)
+            previous = token.string
+        self.last = above
+
+    def pop_name(self, pair, names):
+        """Take the comments above `pair` and the ones beside it
+
+        The comment of a line goes to the last of its names still in `names`.
+        """
+        beside = []
+        others = []
+        for comment, line_names in self._lines:
+            remaining = [name for name in line_names if name in names]
+            if remaining and remaining[-1] == pair:
+                beside.append(comment)
+            else:
+                others.append((comment, line_names))
+        self._lines = others
+        return self._above.pop(pair, []), beside
 
 
 class ImportInfo(ABC):
