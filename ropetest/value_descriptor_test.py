@@ -103,3 +103,61 @@ def test_attribute_write_index_tracks_recaptured_native_source(tmp_path):
         assert old.attribute_writes("exported") == ()
     finally:
         project.close()
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        pytest.param(
+            """\
+            def clean(text):
+                return text
+            def read():
+                pass
+            read.__doc__ = clean(read.__doc__)
+            selected = read
+            """,
+            id="value-reads-its-own-attribute",
+        ),
+        pytest.param(
+            """\
+            class Kind:
+                pass
+            def make():
+                return Kind
+            def read():
+                pass
+            read.kind = make()
+            selected = read.kind
+            """,
+            id="value-calls-a-function-of-the-module",
+        ),
+        pytest.param(
+            """\
+            class Kind:
+                pass
+            class Later:
+                pass
+            def read():
+                pass
+            target = Kind
+            read.kind = target
+            target = Later
+            selected = read.kind
+            """,
+            id="later-assignment-to-a-name-the-value-reads",
+        ),
+    ],
+)
+def test_function_attribute_value_agrees_with_python(tmp_path, source):
+    source = dedent(source)
+    namespace = {}
+    exec(source, namespace)
+    project = Project(str(tmp_path), ropefolder=None)
+    try:
+        scope = libutils.get_string_scope(project, source)
+        assert len(scope.get_scopes()) == source.count("class ") + source.count("def ")
+        selected = scope["selected"].get_object()
+        assert selected.get_name() == namespace["selected"].__name__
+    finally:
+        project.close()

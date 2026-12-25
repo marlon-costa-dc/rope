@@ -586,6 +586,40 @@ class SourceValueName(pynames.PyName):
         return getattr(self.source_pyname, name)
 
 
+class DeferredValueName(SourceValueName):
+    """An attribute's value that is inferred when it is first read.
+
+    A value that reads its own attribute, as ``f.x = g(f.x)`` does, sees the
+    value that the attribute had before the write.
+    """
+
+    def __init__(self, infer, previous=None):
+        self._infer = infer
+        self._previous = pynames.UnboundName() if previous is None else previous
+        self._value = None
+        self._inferring = False
+
+    def _read(self):
+        if self._value is None:
+            if self._inferring:
+                return self._previous
+            self._inferring = True
+            try:
+                self._value = self._infer()
+            finally:
+                self._inferring = False
+        return self._value
+
+    @property
+    def source_pyname(self):
+        value = self._read()
+        return value.source_pyname if isinstance(value, SourceValueName) else value
+
+    @property
+    def pyobject(self):
+        return self._read().get_object()
+
+
 def source_lambda_attribute_value(primary, attribute):
     """Separate an initializer's lambda value from the class namespace value."""
     from rope.base import evaluate

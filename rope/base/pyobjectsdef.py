@@ -1124,24 +1124,46 @@ class _AssignVisitor(ast.RopeNodeVisitor):
             )
             function.attributes.set(None)
             return
-        builtins_scope = rope.base.pyscopes.Scope(
-            visitor.pycore, rope.base.builtins.builtins, None
-        )
-        scope = rope.base.pyscopes.TemporaryScope(
-            visitor.pycore, builtins_scope, visitor.names
-        )
-        scope.pyobject = visitor.owner_object
-        value = rope.base.evaluate.eval_node(scope, self.assigned_ast)
-        if value is None:
-            function.assigned_attributes[node.attr] = self._unresolved_attribute(
-                function, node, "unresolved assignment value"
-            )
-            function.attributes.set(None)
-            return
-        from rope.base.sourcebindings import SourceValueName
+        from rope.base.sourcebindings import DeferredValueName, SourceValueName
 
-        function.assigned_attributes[node.attr] = SourceValueName(
-            value, value.get_object()
+        # The value is inferred on its first read: the scopes of this module
+        # exist only after the visit ends. Each name it reads keeps the value
+        # it has here, whatever a later statement binds to it.
+        assigned_ast = self.assigned_ast
+        read_names = {
+            name.id: visitor.names[name.id]
+            for name in ast.walk(assigned_ast)
+            if isinstance(name, ast.Name) and name.id in visitor.names
+        }
+
+        def assigned_value():
+            builtins_scope = rope.base.pyscopes.Scope(
+                visitor.pycore, rope.base.builtins.builtins, None
+            )
+            scope = rope.base.pyscopes.TemporaryScope(
+                visitor.pycore,
+                builtins_scope,
+                {
+                    name: (
+                        SourceValueName(
+                            pyname, pyname.get_object(read_node=assigned_ast)
+                        )
+                        if isinstance(pyname, pynamesdef.AssignedName)
+                        else pyname
+                    )
+                    for name, pyname in read_names.items()
+                },
+            )
+            scope.pyobject = visitor.owner_object
+            value = rope.base.evaluate.eval_node(scope, assigned_ast)
+            if value is None:
+                return self._unresolved_attribute(
+                    function, node, "unresolved assignment value"
+                )
+            return value
+
+        function.assigned_attributes[node.attr] = DeferredValueName(
+            assigned_value, function.assigned_attributes.get(node.attr)
         )
         function.attributes.set(None)
 
