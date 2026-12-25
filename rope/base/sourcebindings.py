@@ -24,6 +24,15 @@ from rope.base import (
 )
 
 _TYPE_ALIAS_TYPES = getattr(ast, "TypeAlias", ())
+_COMPOUND_TYPES = (
+    ast.If,
+    ast.For,
+    ast.While,
+    ast.With,
+    ast.Try,
+    ast.TryStar,
+    ast.Match,
+)
 
 _NO_LINENO = object()
 
@@ -1166,6 +1175,7 @@ class SourceBindingIndex:
         self._owners_by_node = {id(tree): self.global_reference}
         self._preparing_headers = False
         self._class_symbols = {}
+        self._statement_names = {}
         self.future_annotations = any(
             isinstance(node, ast.ImportFrom)
             and node.module == "__future__"
@@ -3155,8 +3165,10 @@ class SourceBindingIndex:
         return names, globals_, nonlocals
 
     def _class_binding_before(self, node, name, expression):
-        status = "absent"
-        for statement in node.body:
+        return self._suite_binding_before(node.body, name, expression, "absent")
+
+    def _suite_binding_before(self, statements, name, expression, status):
+        for statement in statements:
             if isinstance(statement, (ast.FunctionDef, ast.AsyncFunctionDef)):
                 headers = list(statement.decorator_list) + list(statement.args.defaults)
                 headers.extend(
@@ -3197,50 +3209,127 @@ class SourceBindingIndex:
                 if statement.name == name:
                     status = "bound"
                 continue
+            if isinstance(statement, _COMPOUND_TYPES) and self._contains(
+                [statement], expression
+            ):
+                return self._compound_binding_before(
+                    statement, name, expression, status
+                )
             if expression is not None and statement.lineno >= expression.lineno:
                 break
-            if isinstance(statement, ast.ClassDef):
-                if statement.name == name:
-                    status = "bound"
+            if name not in self._statement_symbols(statement):
                 continue
-            if _TYPE_ALIAS_TYPES and isinstance(statement, _TYPE_ALIAS_TYPES):
-                if statement.name.id == name:
-                    status = "bound"
-                continue
-            if isinstance(statement, (ast.Assign, ast.AnnAssign, ast.AugAssign)):
-                if isinstance(statement, ast.AnnAssign) and statement.value is None:
-                    continue
-                targets = (
-                    statement.targets
-                    if isinstance(statement, ast.Assign)
-                    else [statement.target]
+            if isinstance(statement, _COMPOUND_TYPES):
+                status = "ambiguous"
+            elif isinstance(statement, ast.Delete) and self._targets_name(
+                statement.targets, name
+            ):
+                # A walrus in another target may bind the name again.
+                rebound = any(
+                    self._header_binding_status(target, name) != "absent"
+                    for target in statement.targets
                 )
-                if any(
-                    isinstance(child, ast.Name)
-                    and child.id == name
-                    and isinstance(child.ctx, ast.Store)
-                    for target in targets
-                    for child in ast.walk(target)
-                ):
-                    status = "bound"
-                continue
-            if isinstance(statement, (ast.Import, ast.ImportFrom)):
-                if any(
-                    (alias.asname or alias.name.split(".")[0]) == name
-                    for alias in statement.names
-                ):
-                    status = "bound"
-                continue
-            if isinstance(statement, ast.Delete):
-                if any(
-                    isinstance(child, ast.Name) and child.id == name
-                    for child in ast.walk(statement)
-                ):
-                    status = "absent"
-                continue
-            if name in self._lexical_symbols([statement])[0]:
+                status = "ambiguous" if rebound else "absent"
+            elif self._always_binds(statement, name):
+                status = "bound"
+            elif status == "absent" and not (
+                isinstance(statement, ast.AnnAssign)
+                and self._targets_name([statement.target], name)
+            ):
+                # Only a nested walrus is left, and it may not have run.
                 status = "ambiguous"
         return status
+
+    def _statement_symbols(self, statement):
+        names = self._statement_names.get(id(statement))
+        if names is None:
+            names = self._lexical_symbols([statement])[0]
+            self._statement_names[id(statement)] = names
+        return names
+
+    def _always_binds(self, statement, name):
+        if isinstance(statement, ast.ClassDef):
+            return statement.name == name
+        if isinstance(statement, (ast.Import, ast.ImportFrom)):
+            return True
+        if isinstance(statement, ast.Assign):
+            return self._targets_name(statement.targets, name)
+        if isinstance(statement, ast.TypeAlias):
+            return statement.name.id == name
+        return (
+            isinstance(statement, (ast.AnnAssign, ast.AugAssign))
+            and statement.value is not None
+            and self._targets_name([statement.target], name)
+        )
+
+    def _targets_name(self, targets, name):
+        for target in targets:
+            if isinstance(target, ast.Starred):
+                target = target.value
+            if isinstance(target, (ast.Tuple, ast.List)):
+                if self._targets_name(target.elts, name):
+                    return True
+            elif isinstance(target, ast.Name) and target.id == name:
+                return True
+        return False
+
+    def _compound_binding_before(self, statement, name, expression, status):
+        """Read a compound statement containing expression, only up to it."""
+        # headers and earlier may have bound the name before suite starts.
+        headers, earlier, suite = [], [], []
+        was_bound = status == "bound"
+        if isinstance(statement, ast.If):
+            headers = [statement.test]
+            suite = statement.orelse
+            if self._contains(statement.body, expression):
+                suite = statement.body
+        elif isinstance(statement, ast.With):
+            headers, suite = statement.items, statement.body
+        elif isinstance(statement, ast.Match):
+            headers = [statement.subject]
+            for case in statement.cases:
+                headers += filter(None, [case.pattern, case.guard])
+                if self._contains(case.body, expression):
+                    suite = case.body
+                    break
+        elif isinstance(statement, (ast.For, ast.While)):
+            # An earlier iteration may have run any part of the loop.
+            earlier = [statement]
+        elif self._contains(statement.body, expression):
+            suite = statement.body
+        elif self._contains(statement.orelse, expression):
+            status = self._suite_binding_before(statement.body, name, None, status)
+            suite = statement.orelse
+        elif self._contains(statement.finalbody, expression):
+            earlier = statement.body + statement.handlers + statement.orelse
+            suite = statement.finalbody
+        else:
+            earlier = list(statement.body)
+            for handler in statement.handlers:
+                headers += filter(None, [handler.type])
+                if self._contains(handler.body, expression):
+                    if handler.name == name:
+                        status = "ambiguous"
+                    suite = handler.body
+                    break
+                if isinstance(statement, ast.TryStar):
+                    earlier.append(handler)
+        if any(name in self._statement_symbols(node) for node in headers + earlier):
+            status = "ambiguous"
+        status = self._suite_binding_before(suite, name, expression, status)
+        # The class namespace cannot tell which of the statement's bindings it holds.
+        return "ambiguous" if status == "bound" and not was_bound else status
+
+    def _contains(self, statements, expression):
+        if expression is None or not statements:
+            return False
+        first, last = statements[0], statements[-1]
+        start = min(
+            (node.lineno, node.col_offset)
+            for node in [first, *getattr(first, "decorator_list", ())]
+        )
+        position = expression.lineno, expression.col_offset
+        return start <= position < (last.end_lineno, last.end_col_offset)
 
     def _header_binding_status(self, expression, name):
         if isinstance(expression, ast.NamedExpr) and expression.target.id == name:

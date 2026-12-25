@@ -13,6 +13,7 @@ from rope.base import (
     pyobjects,
     taskhandle,
 )
+from rope.base.project import _Project
 from rope.base.pyobjectsdef import PyModule
 from rope.base.resources import File
 from rope.refactor import patchedast, similarfinder, sourceutils, wildcards
@@ -90,7 +91,7 @@ class Restructure:
 
     def __init__(
         self,
-        project,
+        project: _Project,
         pattern: str,
         goal: str,
         args: Optional[Mapping[str, object]] = None,

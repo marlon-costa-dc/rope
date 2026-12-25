@@ -129,8 +129,8 @@ class Resource(os.PathLike):
 class File(Resource):
     """Represents a file"""
 
-    def __init__(self, project, name):
-        self.newlines = None
+    def __init__(self, project: _Project, name: str) -> None:
+        self.newlines: Optional[str] = None
         super().__init__(project, name)
 
     def read(self):
