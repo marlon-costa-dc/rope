@@ -119,6 +119,27 @@ instead, see changelog.d/README.md.
   `Restructure` constructor; `get_resource`, `get_pymodule` and `get_pycore` of
   a project; `parent`, `is_folder`, `get_child` and `has_child` of resources;
   and `get_ast` and `get_region` of matches. (@marlon-costa-dc)
+- #120 An annotation of a method now sees a `def`, `class` or `import` that an
+  earlier `if`, `while`, `try`, `for`, `with` or `match` block of the class body
+  binds. Rope used to resolve such a name to the module and changed the
+  annotation. The name is now ambiguous: rename refuses, and a move leaves the
+  annotation as it is. (@marlon-costa-dc)
+- #122 Rename refuses a name that belongs to a module outside the project, such
+  as `getcwd` in `os.getcwd()` or `json` in `from json import dumps` and
+  `import json as j`. It used to write code that fails. Renaming the variable of
+  a plain `import json` now writes `import json as new` instead of `import new`.
+  Projects listed in `python_path` still follow a rename. (@marlon-costa-dc)
+- #122 Rename follows an import whose variable also has a fallback value, as in
+  `try: import mod as np` with `except ImportError: np = None`. Renaming the
+  module or a name in it used to leave that import and its uses unchanged.
+  (@marlon-costa-dc)
+- #122 Move and local-to-field refuse a variable that only a `global` statement
+  names with a `RefactoringError`; they used to raise `AttributeError`.
+  (@marlon-costa-dc)
+- #125 Adding or organizing imports keeps the comment lines directly above an
+  import with that import; they used to stay behind, below the imports. When
+  organizing removes an unused import, it also removes those comment lines.
+  Comments above the first import stay at the top. (@marlon-costa-dc)
 
 # Release 1.15.2+dc.13
 
