@@ -114,11 +114,12 @@ instead, see changelog.d/README.md.
   is an unknown object instead of an `AttributeError`. A path-like project root
   reaches `fscommands` as text, so `Project(Path("/"))` works. `is_python_file`
   answers for a file outside every project that is not a Python file; it used to
-  raise `AttributeError`. More public members have type annotations: the
-  constructors of `Project`, `Resource` and `Folder`, and the options of the
-  `Restructure` constructor; `get_resource`, `get_pymodule` and `get_pycore` of
-  a project; `parent`, `is_folder`, `get_child` and `has_child` of resources;
-  and `get_ast` and `get_region` of matches. (@marlon-costa-dc)
+  raise `AttributeError`. More members have type annotations: the constructors
+  of `Resource`, `Restructure` and `Project`, `is_folder`, `Resource.parent`,
+  `Folder.get_child` and `has_child`, `Match.get_ast`, `get_region` of the two
+  match classes, `Project.get_pymodule` and `get_pycore`, and
+  `PyCore.extension_modules`. `Project.get_resource` now returns
+  `File | Folder` for a type checker. (@marlon-costa-dc)
 - #120 An annotation of a method now sees a `def`, `class` or `import` that an
   earlier `if`, `while`, `try`, `for`, `with` or `match` block of the class body
   binds. Rope used to resolve such a name to the module and changed the
