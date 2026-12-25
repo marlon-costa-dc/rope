@@ -149,6 +149,16 @@ FUNCTION_ATTRIBUTES = dedent("""\
             "kind = Second\none.get = lambda: kind\nkind = First\none.kind = one.get()",
             id="lambda-reads-the-last-binding",
         ),
+        pytest.param(
+            "kind = Second\none.get = (lambda: kind,)[0]\nkind = First\n"
+            "one.kind = one.get()",
+            id="stored-lambda-reads-the-last-binding",
+        ),
+        pytest.param(
+            "kind = Second\none.get = lambda other=kind: kind\nkind = First\n"
+            "one.kind = one.get()",
+            id="lambda-default-and-body",
+        ),
     ],
 )
 def test_function_attribute_write_follows_the_source_order(tmp_path, writes):

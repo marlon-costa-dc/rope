@@ -1088,9 +1088,13 @@ class _ExpressionVisitor(ast.RopeNodeVisitor):
 
 
 def _read_names(expression):
-    """Return the names that `expression` reads, now and in lambda bodies"""
-    now, in_lambdas = set(), set()
-    pending = [(expression, now, frozenset())]
+    """Return the names that `expression` reads at once and in lambda bodies
+
+    The third item tells whether it calls something, which may run a lambda.
+    """
+    at_once, in_lambdas = set(), set()
+    calls = False
+    pending = [(expression, at_once, frozenset())]
     while pending:
         node, names, parameters = pending.pop()
         if isinstance(node, ast.Name):
@@ -1101,10 +1105,11 @@ def _read_names(expression):
             own = {arg.arg for arg in ast.walk(node.args) if isinstance(arg, ast.arg)}
             pending.append((node.body, in_lambdas, parameters | own))
         else:
+            calls = calls or isinstance(node, ast.Call) and names is at_once
             pending.extend(
                 (child, names, parameters) for child in ast.iter_child_nodes(node)
             )
-    return now, in_lambdas
+    return at_once, in_lambdas, calls
 
 
 class _AssignVisitor(ast.RopeNodeVisitor):
@@ -1166,17 +1171,22 @@ class _AssignVisitor(ast.RopeNodeVisitor):
                 "conditional or chained assignment",
             )
         else:
-            read_now, read_in_lambdas = (
-                {name: self._binding(name) for name in names}
-                for names in _read_names(self.assigned_ast)
-            )
+            at_once, in_lambdas, calls = _read_names(self.assigned_ast)
+            if isinstance(self.assigned_ast, ast.Lambda):
+                # Its body runs only when something calls the attribute.
+                at_once -= in_lambdas
+                calls = False
             value = functools.partial(
                 self._written_value,
                 function,
                 node,
                 self.assigned_ast,
-                read_now,
-                read_in_lambdas,
+                {name: self._binding(name) for name in at_once},
+                {
+                    name: self._binding(name)
+                    for name in in_lambdas
+                    if calls or name in at_once
+                },
             )
 
         def write():
@@ -1190,17 +1200,19 @@ class _AssignVisitor(ast.RopeNodeVisitor):
         pyname = self.scope_visitor.names.get(name)
         return pyname, len(getattr(pyname, "assignments", ()))
 
-    def _written_value(self, function, target, assigned_ast, read_now, read_in_lambdas):
+    def _written_value(self, function, target, assigned_ast, read, uncertain):
         """Infer the value of an attribute write, once the module is visited
 
-        The last two arguments map each name that the value reads to its
-        `_binding()` at the write.
+        Both `read` and `uncertain` map names in the value to their
+        `_binding()` at the write. The first are read at the write. The second
+        may also be read later, by a lambda. A name that only a later call of
+        a lambda reads is in neither, and has the last binding of the module.
         """
         from rope.base.sourcebindings import SourceValueName
 
         visitor = self.scope_visitor
         names = dict(visitor.names)
-        for name, (pyname, _) in read_now.items():
+        for name, (pyname, _) in read.items():
             if pyname is None:
                 names.pop(name, None)
             elif isinstance(pyname, pynamesdef.AssignedName):
@@ -1209,12 +1221,9 @@ class _AssignVisitor(ast.RopeNodeVisitor):
                 )
             else:
                 names[name] = pyname
-        for name, binding in read_in_lambdas.items():
-            # A lambda that is the whole value runs later and reads the last
-            # binding. Any other one may run at the write too, and then a name
-            # that is bound again has no single value.
-            runs_later = isinstance(assigned_ast, ast.Lambda) and name not in read_now
-            if not runs_later and binding != self._binding(name):
+        for name, binding in uncertain.items():
+            if binding != self._binding(name):
+                # The name is bound again, so it has no single value.
                 names[name] = pynames.UnboundName()
         builtins_scope = rope.base.pyscopes.Scope(
             visitor.pycore, rope.base.builtins.builtins, None
