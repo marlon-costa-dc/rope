@@ -281,6 +281,19 @@ class InlineVariable(_Inliner):
             raise exceptions.RefactoringError(
                 "Local variable should be assigned once for inlining."
             )
+        if self._is_declared_by_another_scope():
+            raise exceptions.RefactoringError(
+                "A variable named by a global or nonlocal statement cannot be inlined."
+            )
+
+    def _is_declared_by_another_scope(self):
+        scope = self.pymodule.get_scope()
+        return any(
+            scope.get_inner_scope_for_line(node.lineno).lookup(name) is self.pyname
+            for node in ast.walk(self.pymodule.get_ast())
+            if isinstance(node, (ast.Global, ast.Nonlocal))
+            for name in node.names
+        )
 
     def get_changes(
         self,
@@ -927,8 +940,9 @@ class _InlineFunctionCallsForModuleHandle:
             name = occurrence.get_import_name()
             if name is not None and name.binds and name.pyname is not name.bound:
                 raise exceptions.RefactoringError(
-                    "Cannot inline a function imported into a variable with other"
-                    " values in <file: %s, offset: %d>" % (self.resource.path, start)
+                    "Cannot inline a function imported into a variable that has other"
+                    " values or a global or nonlocal declaration"
+                    " in <file: %s, offset: %d>" % (self.resource.path, start)
                 )
             return
         # the function is referenced outside an import statement
