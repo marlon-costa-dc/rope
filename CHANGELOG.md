@@ -155,6 +155,9 @@ instead, see changelog.d/README.md.
   it, and in a package whose submodule is renamed. Without `docs=True` Rope
   used to leave the old name there, so `from module import *` failed after the
   rename. Other strings keep their text. (@marlon-costa-dc)
+- #132 `SourceBindingIndex.class_layout()` gains `docstring`, the region of the
+  string that documents the class, or `None` for a class without one.
+  (@marlon-costa-dc)
 
 # Release 1.15.2+dc.13
 
