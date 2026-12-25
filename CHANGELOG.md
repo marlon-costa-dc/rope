@@ -106,9 +106,9 @@ instead, see changelog.d/README.md.
   is renamed: under `global join`, `from mod import join` becomes
   `from mod import new as join` or `from mod import join as new`. Change
   signature also changes the calls outside a function that imports the changed
-  function under `global`. Inline refuses a variable that another scope writes,
-  and a function that is imported into a variable with other values.
-  (@marlon-costa-dc)
+  function under `global`. Inline refuses a variable that another scope names in
+  a `global` or `nonlocal` declaration, and a function whose import writes a
+  variable with such a declaration or with other values. (@marlon-costa-dc)
 - #118 `restructure.replace` now rewrites expressions; it used to return the
   source unchanged for them. A relative import in a module without a resource
   is an unknown object instead of an `AttributeError`. A path-like project root

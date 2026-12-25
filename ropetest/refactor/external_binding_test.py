@@ -986,16 +986,30 @@ def test_change_signature_leaves_a_variable_with_another_function(project):
     assert use.read() == before
 
 
-def test_inline_refuses_a_function_held_by_a_variable(project):
-    write(project, IMPORTS["global"][0])
+@pytest.mark.parametrize(
+    "source",
+    [
+        IMPORTS["global"][0],
+        "def f():\n    global join\n    from mod import join\n    join(1)\n",
+        "from mod import join\njoin(1)\njoin = None\n",
+    ],
+)
+def test_inline_refuses_a_function_held_by_a_variable(project, source):
+    write(project, source)
     mod = project.get_resource("mod.py")
-    with pytest.raises(exceptions.RefactoringError, match="variable with other values"):
+    message = "variable that has other values or a global or nonlocal declaration"
+    with pytest.raises(exceptions.RefactoringError, match=message):
         inline.create_inline(project, mod, LIB.index("join")).get_changes()
 
 
 @pytest.mark.parametrize(
     "write_, message",
-    [("x = 2", "assigned once"), ("import os as x", "import or a definition")],
+    [
+        ("x = 2", "assigned once"),
+        ("import os as x", "import or a definition"),
+        ("x += 2", "global or nonlocal"),
+        ("del x", "global or nonlocal"),
+    ],
 )
 def test_inline_refuses_a_variable_that_another_scope_writes(project, write_, message):
     use = write(project, f"x = 1\ndef f():\n    global x\n    {write_}\nprint(x)\n")
