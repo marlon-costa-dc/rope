@@ -1198,6 +1198,114 @@ class SourceLambdaFunction(pyobjects.AbstractFunction):
         return result.get_object() if result is not None else pyobjects.get_unknown()
 
 
+def _literal_strings(value):
+    """Return the strings of a literal list, tuple or set, else None."""
+    if isinstance(value, (ast.List, ast.Tuple, ast.Set)) and all(
+        isinstance(item, ast.Constant) and isinstance(item.value, str)
+        for item in value.elts
+    ):
+        return tuple(item.value for item in value.elts)
+    return None
+
+
+def read_string_sequence(pymodule, name, scope=None, *, class_metadata=False):
+    """Read a direct string-sequence declaration from the parse of `pymodule`."""
+    if scope is not None and class_metadata:
+        raise ValueError("Select either an explicit scope or class metadata")
+    if scope is not None and not isinstance(
+        scope, (pyscopes.GlobalScope, pyscopes.ClassScope)
+    ):
+        raise TypeError("Assignment query requires a module or class scope")
+    if scope is not None and scope.pyobject.get_module() is not pymodule:
+        raise ValueError("Assignment scope belongs to another source module")
+    module_body = pymodule.get_ast().body
+    body = module_body if scope is None else scope.pyobject.get_ast().body
+    visited = set()
+    declared = False
+    suffix = ()
+    before = None
+    forward = False
+    while (id(body), name, before) not in visited:
+        # Python binds the last direct assignment; a later ``+=`` extends
+        # it and a bare annotation never rebinds an assigned name.
+        found = False
+        value = None
+        extensions = []
+        for statement in body:
+            if (
+                before is not None
+                and (statement.lineno, statement.col_offset) >= before
+                and found
+            ):
+                break
+            if isinstance(statement, ast.AugAssign):
+                if (
+                    found
+                    and isinstance(statement.target, ast.Name)
+                    and statement.target.id == name
+                ):
+                    extensions.append(statement)
+                continue
+            if isinstance(statement, ast.Assign):
+                targets = statement.targets
+            elif isinstance(statement, ast.AnnAssign):
+                targets = (statement.target,)
+            else:
+                continue
+            if not any(
+                isinstance(target, ast.Name) and target.id == name for target in targets
+            ) or (found and statement.value is None):
+                continue
+            found = True
+            declaration = statement
+            if (
+                before is not None
+                and (statement.lineno, statement.col_offset) >= before
+            ):
+                forward = True
+            value = statement.value
+            extensions = []
+        if not found:
+            if class_metadata and not declared:
+                class_metadata = False
+                classes = [
+                    node for node in module_body if isinstance(node, ast.ClassDef)
+                ]
+                if len(classes) == 1:
+                    body = classes[0].body
+                    continue
+            return () if declared else None
+        visited.add((id(body), name, before))
+        declared = True
+        extended = ()
+        for extension in extensions:
+            items = _literal_strings(extension.value)
+            if not isinstance(extension.op, ast.Add) or items is None:
+                return ()
+            extended += items
+        suffix = extended + suffix
+        if isinstance(value, (ast.List, ast.Tuple, ast.Set)):
+            items = _literal_strings(value)
+            return () if forward or items is None else items + suffix
+        if (
+            isinstance(value, ast.Call)
+            and isinstance(value.func, ast.Name)
+            and value.func.id in {"tuple", "list", "set", "frozenset"}
+            and len(value.args) == 1
+            and not value.keywords
+        ):
+            value = value.args[0]
+        if not isinstance(value, ast.Name):
+            return ()
+        name = value.id
+        # References read the binding at the declaration, not at the end
+        # of the module. Follow a forward-only reference only to report a
+        # cycle; it cannot supply a value.
+        before = declaration.lineno, declaration.col_offset
+        body = module_body
+    raise ValueError("Cyclic native string-sequence declaration: %s" % name)
+
+
 class SourceBindingIndex:
     def __init__(self, pymodule, *, _defer_bodies=False):
         self.pymodule = pymodule
@@ -2294,7 +2402,7 @@ class SourceBindingIndex:
         tokens = (
             ()
             if isinstance(value, ast.Constant) and value.value is None
-            else self._string_sequence_tokens(value, self._literal_strings(value))
+            else self._string_sequence_tokens(value, _literal_strings(value))
         )
         return SourceStringSequence(
             keyword.arg, self._span(keyword.value), self._span(value), tokens
@@ -2452,7 +2560,7 @@ class SourceBindingIndex:
             if name is not None and all(target != name for target, _ in selected):
                 continue
             value = node.value
-            strings = self._literal_strings(value)
+            strings = _literal_strings(value)
             annotation = getattr(node, "annotation", None)
             root = value
             while isinstance(root, ast.Attribute):
@@ -2504,113 +2612,11 @@ class SourceBindingIndex:
             )
         return tuple(assignments)
 
-    @staticmethod
-    def _literal_strings(value):
-        """Return the strings of a literal list, tuple or set, else None."""
-        if isinstance(value, (ast.List, ast.Tuple, ast.Set)) and all(
-            isinstance(item, ast.Constant) and isinstance(item.value, str)
-            for item in value.elts
-        ):
-            return tuple(item.value for item in value.elts)
-        return None
-
     def assignment_string_sequence(self, name, scope=None, *, class_metadata=False):
         """Read a direct string-sequence declaration from the existing parse."""
-        if scope is not None and class_metadata:
-            raise ValueError("Select either an explicit scope or class metadata")
-        if scope is not None and not isinstance(
-            scope, (pyscopes.GlobalScope, pyscopes.ClassScope)
-        ):
-            raise TypeError("Assignment query requires a module or class scope")
-        if scope is not None and scope.pyobject.get_module() is not self.pymodule:
-            raise ValueError("Assignment scope belongs to another source module")
-        module_body = self.pymodule.get_ast().body
-        body = module_body if scope is None else scope.pyobject.get_ast().body
-        visited = set()
-        declared = False
-        suffix = ()
-        before = None
-        forward = False
-        while (id(body), name, before) not in visited:
-            # Python binds the last direct assignment; a later ``+=`` extends
-            # it and a bare annotation never rebinds an assigned name.
-            found = False
-            value = None
-            extensions = []
-            for statement in body:
-                if (
-                    before is not None
-                    and (statement.lineno, statement.col_offset) >= before
-                    and found
-                ):
-                    break
-                if isinstance(statement, ast.AugAssign):
-                    if (
-                        found
-                        and isinstance(statement.target, ast.Name)
-                        and statement.target.id == name
-                    ):
-                        extensions.append(statement)
-                    continue
-                if isinstance(statement, ast.Assign):
-                    targets = statement.targets
-                elif isinstance(statement, ast.AnnAssign):
-                    targets = (statement.target,)
-                else:
-                    continue
-                if not any(
-                    isinstance(target, ast.Name) and target.id == name
-                    for target in targets
-                ) or (found and statement.value is None):
-                    continue
-                found = True
-                declaration = statement
-                if (
-                    before is not None
-                    and (statement.lineno, statement.col_offset) >= before
-                ):
-                    forward = True
-                value = statement.value
-                extensions = []
-            if not found:
-                if class_metadata and not declared:
-                    class_metadata = False
-                    classes = [
-                        node for node in module_body if isinstance(node, ast.ClassDef)
-                    ]
-                    if len(classes) == 1:
-                        body = classes[0].body
-                        continue
-                return () if declared else None
-            visited.add((id(body), name, before))
-            declared = True
-            extended = ()
-            for extension in extensions:
-                items = self._literal_strings(extension.value)
-                if not isinstance(extension.op, ast.Add) or items is None:
-                    return ()
-                extended += items
-            suffix = extended + suffix
-            if isinstance(value, (ast.List, ast.Tuple, ast.Set)):
-                items = self._literal_strings(value)
-                return () if forward or items is None else items + suffix
-            if (
-                isinstance(value, ast.Call)
-                and isinstance(value.func, ast.Name)
-                and value.func.id in {"tuple", "list", "set", "frozenset"}
-                and len(value.args) == 1
-                and not value.keywords
-            ):
-                value = value.args[0]
-            if not isinstance(value, ast.Name):
-                return ()
-            name = value.id
-            # References read the binding at the declaration, not at the end
-            # of the module. Follow a forward-only reference only to report a
-            # cycle; it cannot supply a value.
-            before = declaration.lineno, declaration.col_offset
-            body = module_body
-        raise ValueError("Cyclic native string-sequence declaration: %s" % name)
+        return read_string_sequence(
+            self.pymodule, name, scope, class_metadata=class_metadata
+        )
 
     def context_at(self, offset):
         self._materialize_at(offset)

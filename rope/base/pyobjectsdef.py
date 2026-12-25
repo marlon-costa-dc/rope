@@ -845,6 +845,15 @@ class PyModule(pyobjects.PyModule):
 
         return SourceBindingIndex(self, _defer_bodies=True)
 
+    def get_string_sequence(self, name, scope=None, *, class_metadata=False):
+        """Read a direct string-sequence declaration such as ``__all__``.
+
+        Only the parsed module is read; no source binding index is built.
+        """
+        from rope.base.sourcebindings import read_string_sequence
+
+        return read_string_sequence(self, name, scope, class_metadata=class_metadata)
+
     @utils.saveit
     def requires_header_bindings(self):
         """Whether walrus header names need binding-index preparation.
