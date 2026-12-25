@@ -1,3 +1,4 @@
+import io
 from typing import List, Union
 
 from rope.base import ast, exceptions, pynames, pynamesdef, pyobjects, utils
@@ -196,8 +197,12 @@ class ModuleImports:
         else:
             return stmt.get_old_location()[0]
 
+    def _get_source_lines(self):
+        """Split at newlines only, as the parser numbers the lines"""
+        return io.StringIO(self.pymodule.source_code).readlines()
+
     def _remove_imports(self, imports):
-        lines = self.pymodule.source_code.splitlines(True)
+        lines = self._get_source_lines()
         after_removing = []
         first_import_line = self._first_import_line()
         last_index = 0
@@ -225,7 +230,7 @@ class ModuleImports:
         return after_removing
 
     def _rewrite_imports(self, imports):
-        lines = self.pymodule.source_code.splitlines(True)
+        lines = self._get_source_lines()
         after_rewriting = []
         last_index = 0
         for stmt in imports:

@@ -538,6 +538,202 @@ class ImportUtilsTest(unittest.TestCase):
             module_with_imports.get_changed_source(),
         )
 
+    def _add_another_func(self, source):
+        self.mod1.write("a_func = b_func = another_func = 1\n")
+        self.mod.write(source)
+        module_with_imports = self.import_tools.module_imports(
+            self.project.get_module("mod")
+        )
+        module_with_imports.add_import(
+            importinfo.FromImport("pkg1.mod1", 0, [("another_func", None)])
+        )
+        return module_with_imports.get_changed_source()
+
+    def test_adding_imports_counts_lines_as_the_parser_does(self):
+        self.project.prefs["pull_imports_to_top"] = False
+        for separator in ("\x0c", "\x0b", "\x1c", "\x85", "\u2028"):
+            with self.subTest(separator=separator):
+                before = f'text = "a{separator}b"  # kept\n'
+                self.assertEqual(
+                    f"{before}from pkg1.mod1 import a_func, another_func\nlast = 1\n",
+                    self._add_another_func(
+                        f"{before}from pkg1.mod1 import a_func\nlast = 1\n"
+                    ),
+                )
+
+    def test_pulling_imports_to_top_counts_lines_as_the_parser_does(self):
+        before = 'text = "a\x0cb"  # kept\n'
+        changed = self._add_another_func(
+            f"import pkg2.mod2\n{before}from pkg1.mod1 import a_func\nlast = 1\n"
+        )
+        self.assertEqual(
+            "import pkg2.mod2\nfrom pkg1.mod1 import a_func, another_func\n"
+            f"{before}last = 1\n",
+            changed,
+        )
+
+    def test_adding_from_imports_keeps_the_comment_of_the_line(self):
+        self.assertEqual(
+            "from pkg1.mod1 import a_func, another_func  # public\n",
+            self._add_another_func("from pkg1.mod1 import a_func  # public\n"),
+        )
+
+    def test_adding_from_imports_keeps_the_comments_of_each_name(self):
+        self.assertEqual(
+            dedent("""\
+                from pkg1.mod1 import (  # public
+                    # First.
+                    a_func,  # one
+                    b_func as b,
+                    another_func,
+                    # Last.
+                )  # end
+            """),
+            self._add_another_func(dedent("""\
+                from pkg1.mod1 import (  # public
+                    # First.
+                    a_func,  # one
+                    b_func as b
+                    # Last.
+                )  # end
+            """)),
+        )
+
+    def test_removing_a_name_removes_only_its_own_comments(self):
+        self.mod1.write("a_func = b_func = c_func = d_func = 1\n")
+        self.mod.write(dedent("""\
+            from pkg1.mod1 import (
+                # First.
+                a_func,  # one
+                b_func,
+                c_func, d_func,  # shared
+            )
+        """))
+        for removed, expected in (
+            ({"a_func"}, "    b_func,\n    c_func,\n    d_func,  # shared\n"),
+            ({"b_func", "d_func"}, "    # First.\n    a_func,  # one\n    c_func,  # shared\n"),
+            ({"b_func", "c_func", "d_func"}, "    # First.\n    a_func,  # one\n"),
+        ):
+            with self.subTest(removed=removed):
+                module_with_imports = self.import_tools.module_imports(
+                    self.project.get_module("mod")
+                )
+                module_with_imports.filter_names(
+                    lambda name, removed=removed: name not in removed
+                )
+                self.assertEqual(
+                    f"from pkg1.mod1 import (\n{expected})\n",
+                    module_with_imports.get_changed_source(),
+                )
+
+    def test_changing_from_imports_to_normal_imports_keeps_statement_comments(self):
+        self.mod1.write("a_func = 1\n")
+        self.mod.write(dedent("""\
+            from pkg1.mod1 import (  # public
+                a_func,  # one
+                # Last.
+            )
+            x = a_func
+        """))
+        self.assertEqual(
+            "import pkg1.mod1  # public  # Last.\nx = pkg1.mod1.a_func\n",
+            self.import_tools.froms_to_imports(self.project.get_module("mod")),
+        )
+
+    def test_adding_a_star_keeps_the_comments_of_the_statement(self):
+        self.mod1.write("a_func = 1\n")
+        self.mod.write("from pkg1.mod1 import (  # public\n    a_func,  # one\n)\n")
+        module_with_imports = self.import_tools.module_imports(
+            self.project.get_module("mod")
+        )
+        module_with_imports.add_import(
+            importinfo.FromImport("pkg1.mod1", 0, [("*", None)])
+        )
+        self.assertEqual(
+            "from pkg1.mod1 import *  # public\n",
+            module_with_imports.get_changed_source(),
+        )
+
+    def test_adding_from_imports_with_a_repeated_name_keeps_each_comment_once(self):
+        self.assertEqual(
+            dedent("""\
+                from pkg1.mod1 import (
+                    # First.
+                    # Second.
+                    a_func,
+                    a_func,
+                    another_func,
+                )
+            """),
+            self._add_another_func(dedent("""\
+                from pkg1.mod1 import (
+                    # First.
+                    a_func,
+                    # Second.
+                    a_func,
+                )
+            """)),
+        )
+
+    def test_adding_from_imports_with_the_comma_on_its_own_line(self):
+        self.assertEqual(
+            dedent("""\
+                from pkg1.mod1 import (  # public
+                    a_func,  # one
+                    b_func,
+                    another_func,
+                )
+            """),
+            self._add_another_func(dedent("""\
+                from pkg1.mod1 import (  # public
+                    a_func
+                    ,  # one
+                    b_func,
+                )
+            """)),
+        )
+
+    def test_a_comment_after_the_closing_parenthesis_goes_with_its_line(self):
+        source = "from pkg1.mod1 import (a_func,\n    b_func)  # two\n"
+        self.assertEqual(
+            dedent("""\
+                from pkg1.mod1 import (
+                    a_func,
+                    b_func,  # two
+                    another_func,
+                )
+            """),
+            self._add_another_func(source),
+        )
+        self.mod.write(source)
+        module_with_imports = self.import_tools.module_imports(
+            self.project.get_module("mod")
+        )
+        module_with_imports.filter_names(lambda name: name != "b_func")
+        self.assertEqual(
+            "from pkg1.mod1 import a_func\n", module_with_imports.get_changed_source()
+        )
+
+    def test_adding_from_imports_beside_another_statement(self):
+        self.mod2.write("y = z = 1\n")
+        changed = self._add_another_func(
+            "from pkg1.mod1 import (a_func); from pkg2.mod2 import (y, z)  # c\n"
+        )
+        self.assertIn("from pkg1.mod1 import a_func, another_func\n", changed)
+
+    def test_removing_the_only_commented_name_joins_the_statement(self):
+        self.mod1.write("a_func = b_func = 1\n")
+        self.mod.write(
+            "from pkg1.mod1 import (\n    a_func,  # one\n    b_func,\n)\n"
+        )
+        module_with_imports = self.import_tools.module_imports(
+            self.project.get_module("mod")
+        )
+        module_with_imports.filter_names(lambda name: name != "a_func")
+        self.assertEqual(
+            "from pkg1.mod1 import b_func\n", module_with_imports.get_changed_source()
+        )
+
     def test_adding_to_star_imports(self):
         self.mod1.write(dedent("""\
             def a_func():
