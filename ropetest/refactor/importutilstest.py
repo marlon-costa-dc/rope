@@ -558,11 +558,68 @@ class ImportUtilsTest(unittest.TestCase):
             ('"""Doc.\n\nMore.\n"""\n', "\nx = 1\n"),
             ('"""Doc."""; x = 1\n', "y = 2\n"),
             ('"""Doc."""', ""),
+            ('"""Doc."""; x = [\n    1,\n]\n', "y = 2\n"),
         ):
             with self.subTest(docstring=docstring):
                 self.assertEqual(
                     docstring.rstrip("\n") + "\n" + added + rest,
                     self._add_another_func(docstring + rest),
+                )
+
+    def test_adding_an_import_below_a_docstring_line_that_continues(self):
+        for pull_to_top in (True, False):
+            with self.subTest(pull_to_top=pull_to_top):
+                self.project.prefs["pull_imports_to_top"] = pull_to_top
+                tree = ast.parse(
+                    self._add_another_func('"""Doc."""; x = [\n    1,\n]\ny = 2\n')
+                )
+                self.assertEqual("Doc.", ast.get_docstring(tree))
+                self.assertEqual(
+                    ["Expr", "Assign", "ImportFrom", "Assign"],
+                    [type(node).__name__ for node in tree.body],
+                )
+
+    def test_adding_the_first_import_keeps_the_shebang_and_the_encoding(self):
+        added = "from pkg1.mod1 import another_func\n"
+        self.project.prefs["pull_imports_to_top"] = False
+        for head, rest in (
+            ("#!/usr/bin/env python\n", "x = 1\n"),
+            ("# -*- coding: utf-8 -*-\n", "x = 1\n"),
+            ("#!/usr/bin/env python\n# coding: utf-8\n", "\nx = 1\n"),
+            ("# License\n# vim: set fileencoding=utf-8 :\n", "x = 1\n"),
+            ("", "# About x\nx = 1\n"),
+            ("", ""),
+        ):
+            with self.subTest(head=head, rest=rest):
+                self.assertEqual(
+                    head + added + rest, self._add_another_func(head + rest)
+                )
+
+    def test_splitting_an_import_keeps_its_names_above_their_uses(self):
+        self.project.prefs["split_imports"] = True
+        self.project.prefs["pull_imports_to_top"] = False
+        for source, expected in (
+            (
+                "import os, sys; x = os; y = sys\nz = 1\n",
+                "import os\nimport sys\nx = os\ny = sys\nz = 1\n",
+            ),
+            (
+                "z = 1; from pkg1 import mod1, mod2; x = mod1\nimport os\n",
+                "z = 1\nfrom pkg1 import mod1\nfrom pkg1 import mod2\n"
+                "x = mod1\nimport os\n",
+            ),
+            (
+                "import os, sys\nx = os\nimport re\n",
+                "import os\nimport sys\nx = os\nimport re\n",
+            ),
+        ):
+            with self.subTest(source=source):
+                self.mod.write(source)
+                self.assertEqual(
+                    expected,
+                    self.import_tools.organize_imports(
+                        self.project.get_pymodule(self.mod), unused=False, sort=False
+                    ),
                 )
 
     def test_adding_imports_counts_lines_as_the_parser_does(self):

@@ -1,8 +1,13 @@
 import io
+import re
 from typing import List, Union
 
 from rope.base import ast, exceptions, pynames, pynamesdef, pyobjects, utils
 from rope.refactor.importutils import actions, importinfo
+
+
+# PEP 263: only valid on the first two lines of a file
+_CODING_LINE = re.compile(r"[ \t\f]*#.*?coding[:=][ \t]*[-\w.]+")
 
 
 class ModuleImports:
@@ -290,8 +295,18 @@ class ModuleImports:
             return self.imports[-1].end_line
         if self.pymodule.get_doc() is not None:
             # Above the docstring, the import would turn it into a plain string
-            return self.pymodule.get_ast().body[0].end_lineno + 1
+            return self._line_after_docstring()
+        lines = self.pymodule.lines
+        for lineno in range(min(2, lines.length()), 0, -1):
+            line = lines.get_line(lineno)
+            if _CODING_LINE.match(line) or (lineno == 1 and line.startswith("#!")):
+                return lineno + 1
         return 1
+
+    def _line_after_docstring(self):
+        """The line after the docstring and the statements that share its line"""
+        end = self.pymodule.get_ast().body[0].end_lineno
+        return self.pymodule.logical_lines.logical_line_in(end)[1] + 1
 
     def filter_names(self, can_select):
         visitor = actions.RemovingVisitor(
@@ -324,6 +339,8 @@ class ModuleImports:
             if import_info.is_empty() or import_stmt.readonly:
                 continue
             if len(import_info.names_and_aliases) > 1:
+                in_place = self._is_followed_by_code(import_stmt)
+                previous = import_stmt
                 for name_and_alias in import_info.names_and_aliases:
                     if hasattr(import_info, "module_name"):
                         new_import = importinfo.FromImport(
@@ -331,8 +348,32 @@ class ModuleImports:
                         )
                     else:
                         new_import = importinfo.NormalImport([name_and_alias])
-                    self.add_import(new_import)
+                    if in_place:
+                        previous = self._insert_import(previous, new_import)
+                    else:
+                        self.add_import(new_import)
                 import_stmt.empty_import()
+
+    def _is_followed_by_code(self, import_stmt):
+        """Whether other statements separate this import from the last one
+
+        They may use its names, so its replacements cannot go after them.
+        """
+        return import_stmt.shared_line is not None or any(
+            import_stmt.start_line < node.lineno < self.imports[-1].end_line
+            and not isinstance(node, (ast.Import, ast.ImportFrom))
+            for node in self.pymodule.get_ast().body
+        )
+
+    def _insert_import(self, previous, import_info):
+        """Add an import right after `previous`, on the same shared line if any"""
+        lineno = previous.end_line
+        new_stmt = importinfo.ImportStatement(import_info, lineno, lineno)
+        new_stmt.shared_line = line = previous.shared_line
+        self.imports.insert(self.imports.index(previous) + 1, new_stmt)
+        if line is not None:
+            line.parts.insert(line.parts.index(previous) + 1, new_stmt)
+        return new_stmt
 
     def get_relative_to_absolute_list(self):
         visitor = actions.RelativeToAbsoluteVisitor(
@@ -384,7 +425,7 @@ class ModuleImports:
             lineno = 1
             if len(nodes) > 1 and nodes[1].lineno == nodes[0].end_lineno:
                 # Nothing may go between the docstring and the line it shares
-                return nodes[0].end_lineno + 1
+                return self._line_after_docstring()
         if len(nodes) > lineno:
             if isinstance(nodes[lineno], ast.Import) or isinstance(
                 nodes[lineno], ast.ImportFrom
