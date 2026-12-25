@@ -505,6 +505,29 @@ class InstanceMethodTransferTest(unittest.TestCase):
             )
         )
 
+    def test_refuses_an_identity_decorator_that_is_itself_wrapped(self) -> None:
+        self.handlers.write(
+            dedent("""\
+                def wrapped(function):
+                    return lambda func: None
+
+                class Handlers:
+                    @staticmethod
+                    def handler(command):
+                        @wrapped
+                        def decorate(func):
+                            setattr(func, "_handler_config", command)
+                            return func
+                        return decorate
+
+                h = Handlers
+            """)
+        )
+        before = self.destination.read()
+        with self.assertRaisesRegex(exceptions.RefactoringError, "wrapped"):
+            self._move()
+        self.assertEqual(self.destination.read(), before)
+
     def test_the_given_resolver_proves_a_lazily_exported_factory(self) -> None:
         def resolve_binding(scope, node):
             if isinstance(node, ast.Name) and node.id == "h":
