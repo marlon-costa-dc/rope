@@ -63,8 +63,8 @@ hierarchy or introduce a second method-resolution-order implementation.
 ``get_source_binding_index().class_layout(scope)`` exposes the source layout of
 a class in that same module. Its immutable result contains the declaration,
 header and body regions, the offset immediately after the declaration colon,
-the name region and base-list insertion offset, optional
-parenthesized argument-content region, direct keyword/base/decorator regions,
+the name region and base-list insertion offset, the optional docstring
+statement region, the optional parenthesized argument-content region, direct keyword/base/decorator regions,
 original base bindings, named type-parameter regions,
 and direct annotated
 bindings. Each annotated binding retains its complete statement region, the

@@ -170,6 +170,9 @@ instead, see changelog.d/README.md.
   that an assignment outside any block always replaces, as in
   `from a import B` and then `B = None`, no longer has the imported object.
   (@marlon-costa-dc)
+- #132 `SourceBindingIndex.class_layout()` gains `docstring`, the region of the
+  string that documents the class, or `None` for a class without one.
+  (@marlon-costa-dc)
 
 # Release 1.15.2+dc.13
 

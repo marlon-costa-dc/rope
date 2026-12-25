@@ -270,6 +270,7 @@ class SourceClassLayout:
     decorators: tuple[tuple[int, int], ...]
     type_parameters: tuple[tuple[str, tuple[int, int]], ...]
     annotated_bindings: tuple[tuple[tuple[int, int], pynames.PyName | None, bool], ...]
+    docstring: tuple[int, int] | None = None
 
 
 @dataclass(frozen=True)
@@ -1824,6 +1825,7 @@ class SourceBindingIndex:
             )
         return SourceClassLayout(
             region=(start, end),
+            docstring=self._string_statement(node.body, 0),
             header=(start, body_start),
             header_end=start + colon + 1,
             body=(body_start, end),
@@ -2408,6 +2410,17 @@ class SourceBindingIndex:
             found = True
         return found
 
+    def _string_statement(self, body, position):
+        """Return the region of the statement at ``position`` if it is a string."""
+        for statement in body[position : position + 1]:
+            if (
+                isinstance(statement, ast.Expr)
+                and isinstance(statement.value, ast.Constant)
+                and isinstance(statement.value.value, str)
+            ):
+                return self._span(statement)
+        return None
+
     def assignment_layouts(
         self,
         scope=None,
@@ -2451,15 +2464,8 @@ class SourceBindingIndex:
                 isinstance(node, (ast.Assign, ast.AnnAssign))
                 and len(targets) == 1
                 and isinstance(targets[0], (ast.Name, ast.Attribute))
-                and position + 1 < len(body)
             ):
-                following = body[position + 1]
-                if (
-                    isinstance(following, ast.Expr)
-                    and isinstance(following.value, ast.Constant)
-                    and isinstance(following.value.value, str)
-                ):
-                    docstring = self._span(following)
+                docstring = self._string_statement(body, position + 1)
             assignments.append(
                 SourceAssignmentLayout(
                     kind=type(node).__name__,
