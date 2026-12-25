@@ -440,9 +440,6 @@ def test_conditional_class_type_alias_retains_ambiguous_binding(alias_project):
     assert binding.may_reference(module["Owner"].get_object()["Bag"])
 
 
-@pytest.mark.skipif(
-    sys.version_info >= (3, 14), reason="annotations are evaluated lazily"
-)
 @pytest.mark.parametrize(
     "header",
     [
@@ -480,6 +477,161 @@ def test_conditional_class_binding_makes_a_later_annotation_ambiguous(
 
     assert binding.is_refactoring_identity_safe is False
     assert binding.may_reference(module["build"])
+
+
+_ANNOTATIONS_BEFORE_ANY_CLASS_BINDING = [
+    "if condition:\n    def build(self, value: build): ...\n",
+    "if condition:\n"
+    "    def method(self, value: build): ...\n"
+    "    def build(self): ...\n",
+    "if condition:\n"
+    "    def build(self): ...\n"
+    "else:\n"
+    "    def method(self, value: build): ...\n",
+    "if condition:\n"
+    "    with context():\n"
+    "        def method(self, value: build): ...\n"
+    "        build = 1\n",
+]
+
+
+@pytest.mark.parametrize("body", _ANNOTATIONS_BEFORE_ANY_CLASS_BINDING)
+def test_annotation_ignores_bindings_that_cannot_have_run(alias_project, body):
+    source = "def build(): ...\nclass Owner:\n" + indent(body, "    ")
+    resource = alias_project.root.create_file("unreached_binding.py")
+    resource.write(source)
+    module = alias_project.get_pymodule(resource)
+
+    binding = evaluate.eval_location(module, source.index("value: build") + 7)
+
+    assert binding is module["build"]
+
+
+@pytest.mark.parametrize("body", _ANNOTATIONS_BEFORE_ANY_CLASS_BINDING)
+def test_rename_reaches_annotation_before_any_class_binding(alias_project, body):
+    source = "def build(): ...\nclass Owner:\n" + indent(body, "    ")
+    resource = alias_project.root.create_file("renamed_binding.py")
+    resource.write(source)
+
+    renaming = rename.Rename(alias_project, resource, source.index("build"))
+    alias_project.do(renaming.get_changes("make"))
+
+    expected = source.replace("def build():", "def make():")
+    assert resource.read() == expected.replace("value: build", "value: make")
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "if condition:\n"
+        "    def build(self): ...\n"
+        "    def method(self, value: build): ...\n",
+        "with context() as build:\n    def method(self, value: build): ...\n",
+        "if (build := condition):\n    def method(self, value: build): ...\n",
+        "match condition:\n"
+        "    case build:\n"
+        "        def method(self, value: build): ...\n",
+        "for item in (1, 2):\n"
+        "    def method(self, value: build): ...\n"
+        "    def build(self): ...\n",
+        "while condition:\n"
+        "    def method(self, value: build): ...\n"
+        "    build = 1\n",
+        "try:\n"
+        "    build = 1\n"
+        "except Exception:\n"
+        "    def method(self, value: build): ...\n",
+        "try:\n"
+        "    build = 1\n"
+        "    del build\n"
+        "except Exception:\n"
+        "    def method(self, value: build): ...\n",
+        "try:\n"
+        "    build = 1\n"
+        "except Exception:\n"
+        "    pass\n"
+        "else:\n"
+        "    def method(self, value: build): ...\n",
+        "try:\n"
+        "    build = 1\n"
+        "finally:\n"
+        "    def method(self, value: build): ...\n",
+        "try:\n"
+        "    pass\n"
+        "except* ValueError:\n"
+        "    build = 1\n"
+        "except* TypeError:\n"
+        "    def method(self, value: build): ...\n",
+        "build = int\n"
+        "try:\n"
+        "    pass\n"
+        "except* ValueError as build:\n"
+        "    pass\n"
+        "except* TypeError:\n"
+        "    def method(self, value: build): ...\n",
+        "del build, other[(build := 0)]\ndef method(self, value: build): ...\n",
+        "if condition:\n"
+        "    try:\n"
+        "        build = 1\n"
+        "    except Exception:\n"
+        "        if condition:\n"
+        "            def method(self, value: build): ...\n",
+        "try:\n"
+        "    (build := 1).attribute = 2\n"
+        "except Exception:\n"
+        "    pass\n"
+        "else:\n"
+        "    def method(self, value: build): ...\n",
+        *(
+            f"if condition:\n{indent(statements, '    ')}"
+            "    def method(self, value: build): ...\n"
+            for statements in (
+                "other = (build := 1)\n",
+                "other: int = (build := 1)\n",
+                "other += (build := 1)\n",
+                "class Other((build := object)): ...\n",
+                "@(build := identity)\nclass Other: ...\n",
+                "del other[(build := 0)]\n",
+                "build = Other()\ndel build.attribute\n",
+                "build = [1]\ndel build[0]\n",
+            )
+        ),
+        "other = (build := 1)\ndef method(self, value: build): ...\n",
+    ],
+)
+def test_annotation_sees_bindings_that_may_have_run(alias_project, body):
+    source = "def build(): ...\nclass Owner:\n" + indent(body, "    ")
+    resource = alias_project.root.create_file("reached_binding.py")
+    resource.write(source)
+    module = alias_project.get_pymodule(resource)
+
+    binding = evaluate.eval_location(module, source.index("value: build") + 7)
+
+    assert binding is not module["build"]
+    assert binding.is_refactoring_identity_safe is False
+    renaming = rename.Rename(alias_project, resource, source.index("build"))
+    with pytest.raises(exceptions.RefactoringError):
+        renaming.get_changes("make")
+    assert resource.read() == source
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "build = int\nif condition:\n    def build(self, value: build): ...\n",
+        "build = int\ndel build.attribute\ndef method(self, value: build): ...\n",
+        "build = int\nother = (build := str)\ndef method(self, value: build): ...\n",
+    ],
+)
+def test_rename_keeps_annotation_of_a_binding_that_always_ran(alias_project, body):
+    source = "def build(): ...\nclass Owner:\n" + indent(body, "    ")
+    resource = alias_project.root.create_file("certain_binding.py")
+    resource.write(source)
+
+    renaming = rename.Rename(alias_project, resource, source.index("build"))
+    alias_project.do(renaming.get_changes("make"))
+
+    assert resource.read() == source.replace("def build():", "def make():", 1)
 
 
 @pytest.mark.parametrize(

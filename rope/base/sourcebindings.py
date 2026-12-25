@@ -5,8 +5,10 @@ only after construction, so looking up a decorator cannot recursively build a
 partially published index.  Source identities never contain call-time values.
 """
 
+import io
 import re
 import sys
+import tokenize
 import typing
 from dataclasses import dataclass
 from operator import attrgetter
@@ -22,6 +24,15 @@ from rope.base import (
 )
 
 _TYPE_ALIAS_TYPES = getattr(ast, "TypeAlias", ())
+_COMPOUND_TYPES = (
+    ast.If,
+    ast.For,
+    ast.While,
+    ast.With,
+    ast.Try,
+    ast.TryStar,
+    ast.Match,
+)
 
 _NO_LINENO = object()
 
@@ -1164,6 +1175,7 @@ class SourceBindingIndex:
         self._owners_by_node = {id(tree): self.global_reference}
         self._preparing_headers = False
         self._class_symbols = {}
+        self._statement_names = {}
         self.future_annotations = any(
             isinstance(node, ast.ImportFrom)
             and node.module == "__future__"
@@ -2699,6 +2711,103 @@ class SourceBindingIndex:
         cache[name] = tuple(references)
         return cache[name]
 
+    def exported_name_references(self, name):
+        """Locate the entries of the module's ``__all__`` that spell `name`"""
+        self._complete()
+        references = []
+        for entry in self._export_entries():
+            if entry.value != name:
+                continue
+            region = self._literal_text_region(entry)
+            if region is not None:
+                references.append(
+                    (*region, *region, self.context_for_node(entry), name)
+                )
+        return tuple(references)
+
+    def _export_entries(self):
+        """Yield the strings that module-level statements put in ``__all__``"""
+
+        def is_exports(node):
+            return isinstance(node, ast.Name) and node.id == "__all__"
+
+        pending = list(self.pymodule.get_ast().body)
+        while pending:
+            node = pending.pop()
+            if isinstance(node, ast.Assign):
+                if any(is_exports(target) for target in node.targets):
+                    yield from self._sequence_entries(node.value)
+            elif isinstance(node, (ast.AnnAssign, ast.AugAssign)):
+                if is_exports(node.target):
+                    yield from self._sequence_entries(node.value)
+            elif isinstance(node, ast.Expr):
+                call = node.value
+                if (
+                    isinstance(call, ast.Call)
+                    and isinstance(call.func, ast.Attribute)
+                    and is_exports(call.func.value)
+                ):
+                    if call.func.attr == "extend":
+                        for argument in call.args:
+                            yield from self._sequence_entries(argument)
+                    elif call.func.attr in {"append", "insert", "remove"}:
+                        yield from filter(self._is_string, call.args)
+            elif not isinstance(
+                node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)
+            ):
+                pending.extend(
+                    child
+                    for child in ast.iter_child_nodes(node)
+                    if not isinstance(child, ast.expr)
+                )
+
+    @staticmethod
+    def _is_string(node):
+        return isinstance(node, ast.Constant) and isinstance(node.value, str)
+
+    def _sequence_entries(self, value):
+        """Yield the strings that are items of a literal sequence"""
+        if isinstance(value, (ast.List, ast.Tuple, ast.Set)):
+            for item in value.elts:
+                if isinstance(item, ast.Starred):
+                    yield from self._sequence_entries(item.value)
+                elif self._is_string(item):
+                    yield item
+        elif isinstance(value, ast.BinOp) and isinstance(value.op, ast.Add):
+            yield from self._sequence_entries(value.left)
+            yield from self._sequence_entries(value.right)
+
+    def _literal_text_region(self, node):
+        """Return the region between the quotes of a string, or None
+
+        Adjacent literals form one region, from the first opening quote to the
+        last closing one. No region exists when those quotes differ or when a
+        comment stands between the literals.
+        """
+        start, end = self.lines[node]
+        # The parentheses let a literal continue on the next line.
+        text = f"({self.source[start:end]})"
+        lines = codeanalyze.SourceLinesAdapter(text)
+        literals = []
+        for token in tokenize.generate_tokens(io.StringIO(text).readline):
+            if token.type == tokenize.COMMENT:
+                return None
+            if token.type == tokenize.STRING:
+                left = lines.get_line_start(token.start[0]) + token.start[1]
+                literals.append((left, token.string))
+        quotes = [
+            re.match(r"[A-Za-z]*(\"{3}|'{3}|\"|')", literal)[1]
+            for _, literal in literals
+        ]
+        if not literals or quotes[0] != quotes[-1]:
+            return None
+        first, opening = literals[0]
+        last, closing = literals[-1]
+        return (
+            start - 1 + first + opening.index(quotes[0]) + len(quotes[0]),
+            start - 1 + last + len(closing) - len(quotes[-1]),
+        )
+
     def quoted_annotation_lines(self):
         """Locate annotation roots containing strings in type positions."""
         self._complete()
@@ -3056,9 +3165,9 @@ class SourceBindingIndex:
         return names, globals_, nonlocals
 
     def _class_binding_before(self, node, name, expression):
-        return self._binding_before(node.body, name, expression, "absent")
+        return self._suite_binding_before(node.body, name, expression, "absent")
 
-    def _binding_before(self, statements, name, expression, status):
+    def _suite_binding_before(self, statements, name, expression, status):
         for statement in statements:
             if isinstance(statement, (ast.FunctionDef, ast.AsyncFunctionDef)):
                 headers = list(statement.decorator_list) + list(statement.args.defaults)
@@ -3100,132 +3209,127 @@ class SourceBindingIndex:
                 if statement.name == name:
                     status = "bound"
                 continue
+            if isinstance(statement, _COMPOUND_TYPES) and self._contains(
+                [statement], expression
+            ):
+                return self._compound_binding_before(
+                    statement, name, expression, status
+                )
             if expression is not None and statement.lineno >= expression.lineno:
                 break
-            if isinstance(statement, ast.ClassDef):
-                if statement.name == name:
-                    status = "bound"
-                elif name in self._lexical_symbols([statement])[0]:
-                    status = "ambiguous"
+            if name not in self._statement_symbols(statement):
                 continue
-            if _TYPE_ALIAS_TYPES and isinstance(statement, _TYPE_ALIAS_TYPES):
-                if statement.name.id == name:
-                    status = "bound"
-                continue
-            if isinstance(statement, (ast.Assign, ast.AnnAssign, ast.AugAssign)):
-                if isinstance(statement, ast.AnnAssign) and statement.value is None:
-                    continue
-                targets = (
-                    statement.targets
-                    if isinstance(statement, ast.Assign)
-                    else [statement.target]
+            if isinstance(statement, _COMPOUND_TYPES):
+                status = "ambiguous"
+            elif isinstance(statement, ast.Delete) and self._targets_name(
+                statement.targets, name
+            ):
+                # A walrus in another target may bind the name again.
+                rebound = any(
+                    self._header_binding_status(target, name) != "absent"
+                    for target in statement.targets
                 )
-                if any(
-                    isinstance(child, ast.Name)
-                    and child.id == name
-                    and isinstance(child.ctx, ast.Store)
-                    for target in targets
-                    for child in ast.walk(target)
-                ):
-                    status = "bound"
-                elif name in self._lexical_symbols([statement])[0]:
-                    status = "ambiguous"
-                continue
-            if isinstance(statement, (ast.Import, ast.ImportFrom)):
-                if any(
-                    (alias.asname or alias.name.split(".")[0]) == name
-                    for alias in statement.names
-                ):
-                    status = "bound"
-                continue
-            if isinstance(statement, ast.Delete):
-                if any(
-                    isinstance(child, ast.Name)
-                    and child.id == name
-                    and isinstance(child.ctx, ast.Del)
-                    for child in ast.walk(statement)
-                ):
-                    status = "absent"
-                continue
-            path = self._statements_before(statement, expression)
-            if path is not None:
-                earlier, block = path
-                if name in self._lexical_symbols(earlier)[0]:
-                    status = "ambiguous"
-                return self._binding_before(block, name, expression, status)
-            if name in self._lexical_symbols([statement])[0]:
+                status = "ambiguous" if rebound else "absent"
+            elif self._always_binds(statement, name):
+                status = "bound"
+            elif status == "absent" and not (
+                isinstance(statement, ast.AnnAssign)
+                and self._targets_name([statement.target], name)
+            ):
+                # Only a nested walrus is left, and it may not have run.
                 status = "ambiguous"
         return status
 
-    @staticmethod
-    def _statements_before(statement, expression):
-        """Return what may run before the block that holds the expression.
+    def _statement_symbols(self, statement):
+        names = self._statement_names.get(id(statement))
+        if names is None:
+            names = self._lexical_symbols([statement])[0]
+            self._statement_names[id(statement)] = names
+        return names
 
-        The result pairs those nodes with the statements of the block, or is
-        ``None`` when no block of the statement holds the expression.
-        """
-        if expression is None:
-            return None
-        # Each entry pairs a block with the nodes that may run before it.
-        if isinstance(statement, ast.If):
-            paths = [
-                ([statement.test], statement.body),
-                ([statement.test], statement.orelse),
-            ]
-        elif isinstance(statement, (ast.For, ast.AsyncFor, ast.While)):
-            # An earlier iteration may have run the whole body.
-            header = (
-                [statement.test]
-                if isinstance(statement, ast.While)
-                else [statement.iter, statement.target]
-            )
-            loop = header + statement.body
-            paths = [(loop, statement.body), (loop, statement.orelse)]
-        elif isinstance(statement, (ast.With, ast.AsyncWith)):
-            paths = [(statement.items, statement.body)]
-        elif isinstance(statement, (ast.Try, ast.TryStar)):
-            paths = [([], statement.body), (statement.body, statement.orelse)]
-            types = []
-            for index, handler in enumerate(statement.handlers):
-                types.append(handler.type)
-                earlier = [kind for kind in types if kind is not None]
-                if isinstance(statement, ast.TryStar):
-                    # One exception group may run several of these handlers.
-                    earlier.extend(statement.handlers[:index])
-                if handler.name:
-                    earlier.append(ast.Name(handler.name, ast.Store()))
-                paths.append((statement.body + earlier, handler.body))
-            paths.append(
-                (
-                    statement.body + statement.handlers + statement.orelse,
-                    statement.finalbody,
-                )
-            )
-        elif isinstance(statement, ast.Match):
-            paths = []
-            earlier = [statement.subject]
-            for case in statement.cases:
-                # A pattern that fails may still have bound some names.
-                earlier.append(case.pattern)
-                if case.guard is not None:
-                    earlier.append(case.guard)
-                paths.append((list(earlier), case.body))
-        else:
-            return None
-        return next(
-            (
-                path
-                for path in paths
-                if any(
-                    child is expression
-                    for node in path[1]
-                    if node.lineno <= expression.lineno <= node.end_lineno
-                    or getattr(node, "decorator_list", None)
-                    for child in ast.walk(node)
-                )
-            ),
-            None,
+    def _always_binds(self, statement, name):
+        if isinstance(statement, ast.ClassDef):
+            return statement.name == name
+        if isinstance(statement, (ast.Import, ast.ImportFrom)):
+            return True
+        if isinstance(statement, ast.Assign):
+            return self._targets_name(statement.targets, name)
+        if isinstance(statement, ast.TypeAlias):
+            return statement.name.id == name
+        return (
+            isinstance(statement, (ast.AnnAssign, ast.AugAssign))
+            and statement.value is not None
+            and self._targets_name([statement.target], name)
         )
+
+    def _targets_name(self, targets, name):
+        for target in targets:
+            if isinstance(target, ast.Starred):
+                target = target.value
+            if isinstance(target, (ast.Tuple, ast.List)):
+                if self._targets_name(target.elts, name):
+                    return True
+            elif isinstance(target, ast.Name) and target.id == name:
+                return True
+        return False
+
+    def _compound_binding_before(self, statement, name, expression, status):
+        """Read a compound statement containing expression, only up to it."""
+        # headers and earlier may have bound the name before suite starts.
+        headers, earlier, suite = [], [], []
+        was_bound = status == "bound"
+        if isinstance(statement, ast.If):
+            headers = [statement.test]
+            suite = statement.orelse
+            if self._contains(statement.body, expression):
+                suite = statement.body
+        elif isinstance(statement, ast.With):
+            headers, suite = statement.items, statement.body
+        elif isinstance(statement, ast.Match):
+            headers = [statement.subject]
+            for case in statement.cases:
+                headers += filter(None, [case.pattern, case.guard])
+                if self._contains(case.body, expression):
+                    suite = case.body
+                    break
+        elif isinstance(statement, (ast.For, ast.While)):
+            # An earlier iteration may have run any part of the loop.
+            earlier = [statement]
+        elif self._contains(statement.body, expression):
+            suite = statement.body
+        elif self._contains(statement.orelse, expression):
+            status = self._suite_binding_before(statement.body, name, None, status)
+            suite = statement.orelse
+        elif self._contains(statement.finalbody, expression):
+            earlier = statement.body + statement.handlers + statement.orelse
+            suite = statement.finalbody
+        else:
+            earlier = list(statement.body)
+            for handler in statement.handlers:
+                headers += filter(None, [handler.type])
+                if self._contains(handler.body, expression):
+                    if handler.name == name:
+                        status = "ambiguous"
+                    suite = handler.body
+                    break
+                if isinstance(statement, ast.TryStar):
+                    earlier.append(handler)
+        if any(name in self._statement_symbols(node) for node in headers + earlier):
+            status = "ambiguous"
+        status = self._suite_binding_before(suite, name, expression, status)
+        # The class namespace cannot tell which of the statement's bindings it holds.
+        return "ambiguous" if status == "bound" and not was_bound else status
+
+    def _contains(self, statements, expression):
+        if expression is None or not statements:
+            return False
+        first, last = statements[0], statements[-1]
+        start = min(
+            (node.lineno, node.col_offset)
+            for node in [first, *getattr(first, "decorator_list", ())]
+        )
+        position = expression.lineno, expression.col_offset
+        return start <= position < (last.end_lineno, last.end_col_offset)
 
     def _header_binding_status(self, expression, name):
         if isinstance(expression, ast.NamedExpr) and expression.target.id == name:
