@@ -403,6 +403,30 @@ def test_rename_refuses_a_name_that_belongs_to_an_external_object(
         Rename(project, use, use.read().index(name))
 
 
+@pytest.mark.parametrize(
+    "statement, use, expected",
+    [
+        (
+            "from json import dumps",
+            "A.dumps(1)",
+            "from json import dumps as new",
+        ),
+        ("import json as dumps", "A().dumps", "import json as new"),
+    ],
+)
+def test_rename_of_a_class_attribute_that_an_import_binds(
+    project, statement, use, expected
+):
+    source = f"class A:\n    {statement}\nclass B(A): ...\nprint({use}, B.dumps)\n"
+    write(project, source)
+    offset = source.index(".dumps") + 1
+    project.do(Rename(project, project.get_resource("use.py"), offset).get_changes("new"))
+    assert project.get_resource("use.py").read() == (
+        f"class A:\n    {expected}\nclass B(A): ...\n"
+        f"print({use.replace('dumps', 'new')}, B.new)\n"
+    )
+
+
 def test_rename_refuses_a_builtin_function_that_an_external_module_imports():
     project = testutils.sample_project(import_dynload_stdmods=True)
     try:
@@ -630,6 +654,21 @@ def test_a_star_import_of_the_only_module_that_declares_a_name(project, path):
     project.do(Rename(project, project.get_resource(path), offset).get_changes("new"))
     for changed, source in files.items():
         assert project.get_resource(changed).read() == re.sub(r"\bv\b", "new", source)
+
+
+@pytest.mark.parametrize(
+    "ending", ["write()\n", "def run():\n    write()\nrun()\n", "__all__ = ['v']\n"]
+)
+def test_a_star_import_shadows_with_a_name_that_its_module_writes(project, ending):
+    files = {
+        "certain.py": "v = 5\n",
+        "writer.py": f"def write():\n    global v\n    v = 9\n{ending}",
+        "main.py": "from certain import *\nfrom writer import *\nprint(v)\n",
+    }
+    for path, source in files.items():
+        testutils.create_module(project, path[:-3]).write(source)
+    rename(project, "certain.py", "v")
+    assert project.get_resource("main.py").read() == files["main.py"]
 
 
 def test_a_class_body_gives_a_declared_name_to_a_star_import(project):

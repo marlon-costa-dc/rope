@@ -3056,8 +3056,10 @@ class SourceBindingIndex:
         return names, globals_, nonlocals
 
     def _class_binding_before(self, node, name, expression):
-        status = "absent"
-        for statement in node.body:
+        return self._binding_before(node.body, name, expression, "absent")
+
+    def _binding_before(self, statements, name, expression, status):
+        for statement in statements:
             if isinstance(statement, (ast.FunctionDef, ast.AsyncFunctionDef)):
                 headers = list(statement.decorator_list) + list(statement.args.defaults)
                 headers.extend(
@@ -3103,6 +3105,8 @@ class SourceBindingIndex:
             if isinstance(statement, ast.ClassDef):
                 if statement.name == name:
                     status = "bound"
+                elif name in self._lexical_symbols([statement])[0]:
+                    status = "ambiguous"
                 continue
             if _TYPE_ALIAS_TYPES and isinstance(statement, _TYPE_ALIAS_TYPES):
                 if statement.name.id == name:
@@ -3124,6 +3128,8 @@ class SourceBindingIndex:
                     for child in ast.walk(target)
                 ):
                     status = "bound"
+                elif name in self._lexical_symbols([statement])[0]:
+                    status = "ambiguous"
                 continue
             if isinstance(statement, (ast.Import, ast.ImportFrom)):
                 if any(
@@ -3134,14 +3140,92 @@ class SourceBindingIndex:
                 continue
             if isinstance(statement, ast.Delete):
                 if any(
-                    isinstance(child, ast.Name) and child.id == name
+                    isinstance(child, ast.Name)
+                    and child.id == name
+                    and isinstance(child.ctx, ast.Del)
                     for child in ast.walk(statement)
                 ):
                     status = "absent"
                 continue
+            path = self._statements_before(statement, expression)
+            if path is not None:
+                earlier, block = path
+                if name in self._lexical_symbols(earlier)[0]:
+                    status = "ambiguous"
+                return self._binding_before(block, name, expression, status)
             if name in self._lexical_symbols([statement])[0]:
                 status = "ambiguous"
         return status
+
+    @staticmethod
+    def _statements_before(statement, expression):
+        """Return what may run before the block that holds the expression.
+
+        The result pairs those nodes with the statements of the block, or is
+        ``None`` when no block of the statement holds the expression.
+        """
+        if expression is None:
+            return None
+        # Each entry pairs a block with the nodes that may run before it.
+        if isinstance(statement, ast.If):
+            paths = [
+                ([statement.test], statement.body),
+                ([statement.test], statement.orelse),
+            ]
+        elif isinstance(statement, (ast.For, ast.AsyncFor, ast.While)):
+            # An earlier iteration may have run the whole body.
+            header = (
+                [statement.test]
+                if isinstance(statement, ast.While)
+                else [statement.iter, statement.target]
+            )
+            loop = header + statement.body
+            paths = [(loop, statement.body), (loop, statement.orelse)]
+        elif isinstance(statement, (ast.With, ast.AsyncWith)):
+            paths = [(statement.items, statement.body)]
+        elif isinstance(statement, (ast.Try, ast.TryStar)):
+            paths = [([], statement.body), (statement.body, statement.orelse)]
+            types = []
+            for index, handler in enumerate(statement.handlers):
+                types.append(handler.type)
+                earlier = [kind for kind in types if kind is not None]
+                if isinstance(statement, ast.TryStar):
+                    # One exception group may run several of these handlers.
+                    earlier.extend(statement.handlers[:index])
+                if handler.name:
+                    earlier.append(ast.Name(handler.name, ast.Store()))
+                paths.append((statement.body + earlier, handler.body))
+            paths.append(
+                (
+                    statement.body + statement.handlers + statement.orelse,
+                    statement.finalbody,
+                )
+            )
+        elif isinstance(statement, ast.Match):
+            paths = []
+            earlier = [statement.subject]
+            for case in statement.cases:
+                # A pattern that fails may still have bound some names.
+                earlier.append(case.pattern)
+                if case.guard is not None:
+                    earlier.append(case.guard)
+                paths.append((list(earlier), case.body))
+        else:
+            return None
+        return next(
+            (
+                path
+                for path in paths
+                if any(
+                    child is expression
+                    for node in path[1]
+                    if node.lineno <= expression.lineno <= node.end_lineno
+                    or getattr(node, "decorator_list", None)
+                    for child in ast.walk(node)
+                )
+            ),
+            None,
+        )
 
     def _header_binding_status(self, expression, name):
         if isinstance(expression, ast.NamedExpr) and expression.target.id == name:

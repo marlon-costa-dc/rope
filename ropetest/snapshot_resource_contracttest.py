@@ -509,6 +509,115 @@ class Owner:
     assert binding is module["build"]
 
 
+@pytest.mark.skipif(
+    sys.version_info >= (3, 14), reason="annotations are evaluated lazily"
+)
+@pytest.mark.parametrize(
+    "block",
+    [
+        "if condition:\n        def build(self, value: build): ...",
+        "if condition:\n        def method(self, value: build): ...\n"
+        "        def build(self): ...",
+        "if condition:\n        def method(self, value: build): ...\n"
+        "        build = 1",
+        "if condition:\n        def build(self): ...\n"
+        "    else:\n        def method(self, value: build): ...",
+        "if condition:\n        def method(self, value: build): ...\n"
+        "    else:\n        def build(self): ...",
+        "if condition:\n        if other:\n"
+        "            def build(self, value: build): ...",
+        "with context():\n        def build(self, value: build): ...",
+        "try:\n        def build(self, value: build): ...\n"
+        "    finally:\n        pass",
+        "try:\n        def method(self, value: build): ...\n"
+        "    except Error as build:\n        pass",
+        "for item in ():\n        pass\n"
+        "    else:\n        def build(self, value: build): ...",
+        "match subject:\n        case 1:\n"
+        "            def method(self, value: build): ...\n"
+        "        case build:\n            pass",
+    ],
+)
+def test_class_binding_that_cannot_run_first_keeps_an_annotation_unambiguous(
+    alias_project, block
+):
+    source = f"def build(): ...\nclass Owner:\n    {block}\n"
+    resource = alias_project.root.create_file("later_binding.py")
+    resource.write(source)
+    module = alias_project.get_pymodule(resource)
+
+    binding = evaluate.eval_location(module, source.index(": build") + 3)
+
+    assert binding is module["build"]
+
+
+@pytest.mark.skipif(
+    sys.version_info >= (3, 14), reason="annotations are evaluated lazily"
+)
+@pytest.mark.parametrize(
+    "block",
+    [
+        "for item in (1, 2):\n        def build(self, value: build): ...",
+        "while condition:\n        def method(self, value: build): ...\n"
+        "        build = 1",
+        "for item in ():\n        build = 1\n"
+        "    else:\n        def method(self, value: build): ...",
+        "for item in (1, 2):\n        if condition:\n"
+        "            def build(self, value: build): ...",
+        "try:\n        build = 1\n"
+        "    except Error:\n        def method(self, value: build): ...",
+        "try:\n        pass\n    except Error:\n        build = 1\n"
+        "    finally:\n        def method(self, value: build): ...",
+        "if (build := condition):\n        def method(self, value: build): ...",
+        "if condition:\n        other = (build := 1)\n"
+        "        def method(self, value: build): ...",
+        "if condition:\n        other: int = (build := 1)\n"
+        "        def method(self, value: build): ...",
+        "if condition:\n        other += (build := 1)\n"
+        "        def method(self, value: build): ...",
+        "if condition:\n        class Inner((build := object)): ...\n"
+        "        def method(self, value: build): ...",
+        "other = (build := 1)\n    def method(self, value: build): ...",
+        "try:\n        pass\n    except* ValueError:\n        build = 1\n"
+        "    except* TypeError:\n        def method(self, value: build): ...",
+        "build = 1\n    try:\n        pass\n    except* ValueError as build:\n"
+        "        pass\n    except* TypeError:\n"
+        "        def method(self, value: build): ...",
+        "match subject:\n        case [build, 1]:\n            pass\n"
+        "        case _:\n            def method(self, value: build): ...",
+    ],
+)
+def test_class_binding_that_may_run_first_makes_an_annotation_ambiguous(
+    alias_project, block
+):
+    source = f"def build(): ...\nclass Owner:\n    {block}\n"
+    resource = alias_project.root.create_file("earlier_binding.py")
+    resource.write(source)
+    module = alias_project.get_pymodule(resource)
+
+    binding = evaluate.eval_location(module, source.index(": build") + 3)
+
+    assert binding.is_refactoring_identity_safe is False
+    assert binding.may_reference(module["build"])
+
+
+@pytest.mark.skipif(
+    sys.version_info >= (3, 14), reason="annotations are evaluated lazily"
+)
+def test_reading_a_class_binding_in_a_delete_keeps_it(alias_project):
+    source = (
+        "def build(): ...\nclass Owner:\n    build = 1\n    items = {1: 1}\n"
+        "    del items[build]\n    def method(self, value: build): ...\n"
+    )
+    resource = alias_project.root.create_file("deleted_item.py")
+    resource.write(source)
+    module = alias_project.get_pymodule(resource)
+
+    binding = evaluate.eval_location(module, source.index(": build") + 3)
+
+    assert binding is module["Owner"].get_object()["build"]
+
+
 def test_default_project_initialization_has_no_warnings(tmp_path, recwarn):
     project = Project(str(tmp_path))
     try:

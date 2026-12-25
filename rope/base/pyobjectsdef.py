@@ -679,15 +679,16 @@ class PyModule(pyobjects.PyModule):
         declaration alone does not prove that the name is written.
 
         The second item holds the names that the module may lack once it is
-        imported. A class body runs with the module, unlike a function.
+        imported. A class body runs with the module, and so does a function
+        that the module calls. ``__all__`` promises the names that it lists.
         """
         if "global" not in self.source_code:
             return {}, frozenset()
         result = {}
-        executed = set()
-        pending = [(self.get_ast(), True)]
-        while pending:
-            node, runs = pending.pop()
+        shared = set()
+        written = set()
+        promised = set()
+        for node in ast.walk(self.get_ast()):
             if isinstance(node, ast.Global):
                 for name in node.names:
                     if name in rope.base.builtins.builtins:
@@ -695,14 +696,42 @@ class PyModule(pyobjects.PyModule):
                     if name not in result or node.lineno < result[name].lineno:
                         result[name] = pynamesdef.AssignedName(node.lineno, self)
                         result[name].binding_scope = self.get_scope()
-                    if runs:
-                        executed.add(name)
-            elif not isinstance(node, ast.expr):
-                runs = runs and not isinstance(
-                    node, (ast.FunctionDef, ast.AsyncFunctionDef)
+        functions = {
+            node.name: node
+            for node in self.get_ast().body
+            if isinstance(node, ast.FunctionDef)
+        }
+        pending = [self.get_ast()]
+        while pending:
+            node = pending.pop()
+            if isinstance(node, ast.Global):
+                shared.update(node.names)
+            elif isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store):
+                written.add(node.id)
+            elif isinstance(node, (ast.Import, ast.ImportFrom)):
+                written.update(
+                    alias.asname or alias.name.split(".")[0] for alias in node.names
                 )
-                pending.extend((child, runs) for child in ast.iter_child_nodes(node))
-        return result, frozenset(result.keys() - executed)
+            elif isinstance(node, ast.Call) and isinstance(node.func, ast.Name):
+                called = functions.pop(node.func.id, None)
+                if called is not None:
+                    pending.extend(called.body)
+            elif isinstance(node, ast.Assign) and any(
+                isinstance(target, ast.Name) and target.id == "__all__"
+                for target in node.targets
+            ):
+                promised.update(
+                    child.value
+                    for child in ast.walk(node.value)
+                    if isinstance(child, ast.Constant)
+                )
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                written.add(node.name)
+            if not isinstance(
+                node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)
+            ):
+                pending.extend(ast.iter_child_nodes(node))
+        return result, frozenset(result.keys() - promised - (shared & written))
 
     def _create_scope(self):
         return rope.base.pyscopes.GlobalScope(self.pycore, self)
