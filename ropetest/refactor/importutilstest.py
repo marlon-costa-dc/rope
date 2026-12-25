@@ -598,6 +598,32 @@ class ImportUtilsTest(unittest.TestCase):
                     head + added + rest, self._add_another_func(head + rest)
                 )
 
+    def test_adding_the_first_import_keeps_the_header_comments_together(self):
+        added = "from pkg1.mod1 import another_func\n"
+        shebang, coding = "#!/bin/sh\n", "# coding: utf-8\n"
+        license = "# License\n"
+        for head, comments, blanks, body in (
+            (shebang + coding, license, "", ""),
+            (coding, license, "", ""),
+            (shebang, license, "", ""),
+            (shebang, "\n" + license, "", ""),
+            (shebang + coding, license, "", "x = 1\n"),
+            (shebang + coding, license, "\n", "x = 1\n"),
+            (shebang + coding, license, "\n\n", "def f(): pass\n"),
+            (coding, license + "\n# About x\n", "", "x = 1\n"),
+        ):
+            source = head + comments + blanks + body
+            with self.subTest(source=source):
+                self.project.prefs["pull_imports_to_top"] = True
+                self.assertEqual(
+                    head + comments + added + body, self._add_another_func(source)
+                )
+                self.project.prefs["pull_imports_to_top"] = False
+                self.assertEqual(
+                    head + added + comments + blanks + body,
+                    self._add_another_func(source),
+                )
+
     def test_adding_an_import_below_a_last_line_without_a_newline(self):
         added = "from pkg1.mod1 import another_func\n"
         for pull_to_top in (True, False):

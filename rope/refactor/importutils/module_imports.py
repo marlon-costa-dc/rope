@@ -223,8 +223,11 @@ class ModuleImports:
                 start = line.start_line
                 kept = line.get_other_lines()
             blank_lines = 0
-            # On a shared line, the comments above belong to its first statement
-            if start != first_import_line and (line is None or line.parts[0] is stmt):
+            # On a shared line, the comments above belong to its first statement.
+            # A new import holds no line yet, so no comment belongs to it.
+            if start not in (first_import_line, end) and (
+                line is None or line.parts[0] is stmt
+            ):
                 # Comment lines directly above an import belong to it and
                 # move with it instead of being left behind in the body.
                 comment_start = start - 1
