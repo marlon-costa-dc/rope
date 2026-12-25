@@ -604,6 +604,7 @@ class MoveMethod:
             project,
             destination_module_candidate,
             imports,
+            resolve_binding=resolve_binding,
         )
         planned[destination_resource] = _add_imports_to_module(
             importutils.ImportTools(project), destination_module_candidate, imports
@@ -652,23 +653,97 @@ class MoveMethod:
             cls._require_declaration_expression(
                 argument, "handler decorator", scope, resolve_binding=resolve_binding
             )
-        decorator = evaluate.eval_node(function.parent.get_scope(), decorators[0])
-        if occurrences.unsure_pyname(decorator, unbound=False):
+        factory = cls._decorator_factory(scope, decorators[0].func, resolve_binding)
+        decorator_function = cls._declared_identity_decorator(factory, resolve_binding)
+        cls._check_identity_decorator_body(decorator_function)
+
+    @classmethod
+    def _declared_identity_decorator(cls, factory, resolve_binding):
+        """Return the decorator `factory` declares, following delegated calls.
+
+        A factory may return the result of another source factory, as in
+        ``return Handlers._declare(...)``. Each step must be proven like the
+        first one, so the chain ends at the factory that declares the decorator.
+        """
+        followed = []
+        while (call := cls._delegated_factory_call(factory)) is not None:
+            followed.append(factory)
+            root = call.func
+            while isinstance(root, ast.Attribute):
+                root = root.value
+            if not isinstance(root, ast.Name) or root.id in factory.get_param_names():
+                raise exceptions.RefactoringError(
+                    "Decorator factory delegates to a call that is not proven."
+                )
+            scope = factory.get_scope()
+            cls._require_declaration_expression(
+                call.func, "Decorator factory", scope, resolve_binding=resolve_binding
+            )
+            factory = cls._decorator_factory(scope, call.func, resolve_binding)
+            if factory in followed:
+                raise exceptions.RefactoringError(
+                    "Decorator factory delegates to itself."
+                )
+        nested = [
+            node for node in factory.get_ast().body if isinstance(node, ast.FunctionDef)
+        ]
+        if len(nested) != 1:
+            raise exceptions.RefactoringError(
+                "Decorator factory does not declare one native handler decorator."
+            )
+        decorator = factory.get_scope().get_names()[nested[0].name].get_object()
+        cls._check_identity_decorator_factory(factory, decorator)
+        return decorator
+
+    @staticmethod
+    def _delegated_factory_call(factory):
+        """Return the call that is the only value `factory` returns, if any."""
+        body = factory.get_ast().body
+        returns = [
+            node
+            for node in MoveMethod._walk_scope(factory.get_ast())
+            if isinstance(node, ast.Return)
+        ]
+        if (
+            len(returns) == 1
+            and returns[0] is body[-1]
+            and isinstance(returns[0].value, ast.Call)
+        ):
+            return returns[0].value
+        return None
+
+    @staticmethod
+    def _decorator_factory(scope, node, resolve_binding):
+        """Return the plain source function that `node` names in `scope`."""
+        binding = resolve_binding(scope, node)
+        if occurrences.unsure_pyname(binding, unbound=False):
             raise exceptions.RefactoringError(
                 "Instance decorator has no proven native identity."
             )
-        decorator_function = decorator.get_object()
-        if not isinstance(decorator_function, pyobjects.PyFunction):
-            raise exceptions.RefactoringError(
-                "Instance decorator does not resolve to a source function."
-            )
-        factory = decorator_function.parent
+        factory = binding.get_object()
         if not isinstance(factory, pyobjects.PyFunction):
             raise exceptions.RefactoringError(
                 "Instance decorator factory has no source function."
             )
-        cls._check_identity_decorator_factory(factory, decorator_function)
-        cls._check_identity_decorator_body(decorator_function)
+        if isinstance(factory.get_ast(), ast.AsyncFunctionDef) or any(
+            isinstance(item, (ast.Yield, ast.YieldFrom))
+            for item in MoveMethod._walk_scope(factory.get_ast())
+        ):
+            raise exceptions.RefactoringError(
+                "Decorator factory cannot be asynchronous or a generator."
+            )
+        for decorator in factory.decorators:
+            wrapper = (
+                evaluate.eval_node(factory.parent.get_scope(), decorator)
+                if isinstance(decorator, ast.Name)
+                else None
+            )
+            builtin = wrapper and getattr(wrapper.get_object(), "builtin", None)
+            if builtin not in (staticmethod, classmethod):
+                raise exceptions.RefactoringError(
+                    "Decorator factory is wrapped by an unproven decorator."
+                )
+        return factory
 
     @staticmethod
     def _check_identity_decorator_factory(factory, decorator_function):
@@ -1618,19 +1693,24 @@ class MoveMethod:
         )
 
     @staticmethod
-    def _check_class_move_imports(project, module, imports):
+    def _check_class_move_imports(
+        project, module, imports, *, resolve_binding=evaluate.eval_node
+    ):
         context = importinfo.ImportContext(project, module.get_resource().parent)
         for info in imports:
             imported_module = libutils.get_string_module(
                 project, info.get_import_statement() + "\n", module.get_resource()
             )
             for name in info.get_imported_names(context):
-                existing = module.get_attributes().get(name)
-                incoming = imported_module.get_attributes().get(name)
+                read = ast.Name(id=name, ctx=ast.Load())
+                incoming = resolve_binding(imported_module.get_scope(), read)
                 if occurrences.unsure_pyname(incoming, unbound=False) or (
-                    existing is not None
+                    name in module.get_attributes()
                     and (
-                        occurrences.unsure_pyname(existing, unbound=False)
+                        occurrences.unsure_pyname(
+                            existing := resolve_binding(module.get_scope(), read),
+                            unbound=False,
+                        )
                         or not occurrences.same_pyname(existing, incoming)
                     )
                 ):

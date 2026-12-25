@@ -1,11 +1,12 @@
 from __future__ import annotations
 
+import ast
 import importlib
 import sys
 import unittest
 from textwrap import dedent
 
-from rope.base import exceptions
+from rope.base import evaluate, exceptions
 from rope.refactor import move
 from ropetest import testutils
 
@@ -428,6 +429,129 @@ class InstanceMethodTransferTest(unittest.TestCase):
                 receiver_rewrites={"queue": "queue_service.queue"},
                 resources=[self.handlers, self.source, self.destination],
             )
+
+    def _write_delegating_handlers(self, declaration: str) -> None:
+        self.handlers.write(
+            dedent("""\
+                def other(command):
+                    def decorate(func):
+                        return None
+                    return decorate
+
+                def wrapped(factory):
+                    return other
+
+                class Handlers:
+                    @staticmethod
+                    def _declare(command):
+                        def decorate(func):
+                            if hasattr(func, "_handler_config"):
+                                raise ValueError("duplicate")
+                            setattr(func, "_handler_config", command)
+                            return func
+                        return decorate
+
+            """)
+            + declaration
+            + "\nh = Handlers\n"
+        )
+
+    def test_follows_a_factory_that_returns_another_factory_call(self) -> None:
+        self._write_delegating_handlers(
+            "    @staticmethod\n"
+            "    def handler[T](command: type[T] | None = None):\n"
+            '        """Declare one command."""\n'
+            "        return Handlers._declare(command or int)\n"
+        )
+        self._move()
+        self.assertIn("@h.handler(command=int)", self.destination.read())
+        target = self._load_runtime_module("destination").Target
+        self.assertIs(target.execute._handler_config, int)
+
+    def _move_from_lazy_facade(self, **options) -> None:
+        self._write_delegating_handlers(
+            "    @staticmethod\n"
+            "    def handler(command):\n"
+            "        return Handlers._declare(command)\n"
+        )
+        facade = testutils.create_module(self.project, "facade")
+        facade.write(
+            dedent("""\
+                def __getattr__(name):
+                    import handlers
+                    return getattr(handlers, name)
+            """)
+        )
+        source = dedent("""\
+            from facade import h
+
+            class Legacy:
+                @h.handler(command=int)
+                def execute(self, request):
+                    return request
+        """)
+        self.source.write(source)
+        method = source.index("execute(self") + 1
+        operation = move.create_move(self.project, self.source, method)
+        self.project.do(
+            operation.get_instance_class_changes(
+                self.project,
+                [(self.source, method, "execute")],
+                self.destination,
+                self.destination.read().index("Target") + 1,
+                receiver_rewrites={},
+                resources=[self.handlers, facade, self.source, self.destination],
+                **options,
+            )
+        )
+
+    def test_the_given_resolver_proves_a_lazily_exported_factory(self) -> None:
+        def resolve_binding(scope, node):
+            if isinstance(node, ast.Name) and node.id == "h":
+                return self.project.get_pymodule(self.handlers).get_attribute("h")
+            if isinstance(node, ast.Attribute):
+                base = resolve_binding(scope, node.value)
+                return base.get_object().get_attributes().get(node.attr)
+            return evaluate.eval_node(scope, node)
+
+        self._move_from_lazy_facade(resolve_binding=resolve_binding)
+        self.assertIn("from facade import h", self.destination.read())
+        target = self._load_runtime_module("destination").Target
+        self.assertEqual(target().execute(4), 4)
+        self.assertIs(target.execute._handler_config, int)
+
+    def test_refuses_a_lazily_exported_factory_without_a_resolver(self) -> None:
+        before = self.destination.read()
+        with self.assertRaises(exceptions.RefactoringError):
+            self._move_from_lazy_facade()
+        self.assertEqual(self.destination.read(), before)
+
+    def test_refuses_a_delegated_factory_that_is_not_proven(self) -> None:
+        header = "    @staticmethod\n    def handler(command, make=other):\n"
+        declarations = {
+            "other function": header + "        return other(command)\n",
+            "parameter": header + "        return make(command)\n",
+            "itself": header + "        return Handlers.handler(command)\n",
+            "one path": (
+                header
+                + "        if command is int:\n"
+                + "            return other(command)\n"
+                + "        return Handlers._declare(command)\n"
+            ),
+            "wrapped": (
+                "    @wrapped\n"
+                "    def handler(command):\n"
+                "        return Handlers._declare(command)\n"
+            ),
+            "generator": header + "        return (yield Handlers._declare(command))\n",
+        }
+        for label, declaration in declarations.items():
+            with self.subTest(label):
+                self._write_delegating_handlers(declaration)
+                before = self.destination.read()
+                with self.assertRaises(exceptions.RefactoringError):
+                    self._move()
+                self.assertEqual(self.destination.read(), before)
 
     def test_refuses_identity_decorator_with_conditional_return(self) -> None:
         self.handlers.write(
