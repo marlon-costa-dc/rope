@@ -5,6 +5,7 @@ only after construction, so looking up a decorator cannot recursively build a
 partially published index.  Source identities never contain call-time values.
 """
 
+import bisect
 import io
 import re
 import sys
@@ -1230,6 +1231,7 @@ class SourceBindingIndex:
         self._preparing_headers = False
         self._class_symbols = {}
         self._statement_names = {}
+        self._class_indexes = {}
         self.future_annotations = any(
             isinstance(node, ast.ImportFrom)
             and node.module == "__future__"
@@ -2734,11 +2736,12 @@ class SourceBindingIndex:
             finally:
                 self._preparing_headers = False
 
-    def opaque_references(self):
+    def opaque_references(self, name=None):
+        """Return the references that may read more than one binding of a name."""
         known = {id(reference.node) for reference in self._opaque_references}
         for context in self._opaque_name_contexts.values():
             node = context.source_node
-            if id(node) not in known:
+            if id(node) not in known and name in (None, node.id):
                 binding = context.environment.lookup(node.id)
                 if isinstance(binding, OpaqueSourceName):
                     self._opaque_references.append(
@@ -3247,7 +3250,31 @@ class SourceBindingIndex:
         return names, globals_, nonlocals
 
     def _class_binding_before(self, node, name, expression):
-        return self._suite_binding_before(node.body, name, expression, "absent")
+        # Only the statements that bind the name, and the one that holds the
+        # expression, matter; a large class reads thousands of names.
+        starts, binding = self._class_statements(node)
+        statements = binding.get(name, [])
+        if expression is not None:
+            holder = bisect.bisect(starts, (expression.lineno, expression.col_offset))
+            before = bisect.bisect_left(statements, holder - 1)
+            statements = statements[:before] + [max(holder - 1, 0)]
+        return self._suite_binding_before(
+            [node.body[index] for index in statements], name, expression, "absent"
+        )
+
+    def _class_statements(self, node):
+        """Index the statements of a class body by start and by bound name."""
+        found = self._class_indexes.get(id(node))
+        if found is None:
+            starts = []
+            binding = {}
+            for index, statement in enumerate(node.body):
+                first = (getattr(statement, "decorator_list", None) or [statement])[0]
+                starts.append((first.lineno, first.col_offset))
+                for name in self._statement_symbols(statement):
+                    binding.setdefault(name, []).append(index)
+            found = self._class_indexes[id(node)] = (starts, binding)
+        return found
 
     def _suite_binding_before(self, statements, name, expression, status):
         for statement in statements:

@@ -5,7 +5,7 @@ from textwrap import dedent
 
 import pytest
 
-from rope.base import exceptions
+from rope.base import exceptions, pyobjects
 from rope.contrib import codeassist, findit
 from rope.refactor import change_signature, inline, localtofield, move
 from rope.refactor.importutils import ImportOrganizer
@@ -394,7 +394,7 @@ def test_rename_refuses_an_external_object_that_an_alias_imports(
         ("from json import dumps\n", "json"),
     ],
 )
-@pytest.mark.parametrize("fallback", ["", "np = None\n"])
+@pytest.mark.parametrize("fallback", ["", "if not list:\n    np = None\n"])
 def test_rename_refuses_a_name_that_belongs_to_an_external_object(
     project, source, name, fallback
 ):
@@ -669,6 +669,34 @@ def test_a_star_import_shadows_with_a_name_that_its_module_writes(project, endin
         testutils.create_module(project, path[:-3]).write(source)
     rename(project, "certain.py", "v")
     assert project.get_resource("main.py").read() == files["main.py"]
+
+
+@pytest.mark.parametrize(
+    "writer",
+    [
+        "def w():\n    global v\n    v = 9\nif __name__ == '__main__':\n    w()\n",
+        "def w(x):\n    global v\n    if x: v = 9\nw(0)\n",
+        "def w(x):\n    global v\n    if x: return\n    v = 9\nw(1)\n",
+        "def w():\n    global v\n    1 / 0\n    v = 9\ntry: w()\nexcept: pass\n",
+        "def w():\n    global v\n    v = 9\nw()\n__all__ = ['other']\nother = 1\n",
+        "def w():\n    global v\n    v = 9\ndef f(): __all__ = ['v']\nf()\n",
+        "def w(): v = 9\ndef f(): global v\nw()\nf()\n",
+        "def w():\n    global v\n    v = 9\n    yield\nw()\n",
+        "def w():\n    global v\n    v = 9\nw()\ndel v\n",
+        "def w():\n    global v\n    v = 9\ndef run(w): w()\nrun(int)\n",
+        "def w():\n    global v\n    v = 9\ndef w(): ...\nw()\n",
+    ],
+)
+def test_a_star_import_keeps_a_name_that_its_module_may_not_write(project, writer):
+    files = {
+        "certain.py": "v = 5\n",
+        "writer.py": writer,
+        "main.py": "from certain import *\nfrom writer import *\nprint(v)\n",
+    }
+    for path, source in files.items():
+        testutils.create_module(project, path[:-3]).write(source)
+    rename(project, "certain.py", "v")
+    assert project.get_resource("main.py").read().endswith("print(new)\n")
 
 
 def test_a_class_body_gives_a_declared_name_to_a_star_import(project):
@@ -994,6 +1022,27 @@ def test_change_signature_follows_a_class_held_by_a_declared_variable(project):
     reorder = change_signature.ArgumentReorderer([0, 2, 1], autodef="None")
     project.do(signature.get_changes([reorder]))
     assert use.read() == before.replace("Value(1)", "Value(a=1)")
+
+
+@pytest.mark.parametrize(
+    "source, kept",
+    [
+        ("from base import B\nB = None\n", False),
+        ("from base import B\nB = unknown\n", False),
+        ("class B: ...\nB = None\n", False),
+        ("from base import B\ntry: print()\nfinally: B = None\n", False),
+        ("from base import B\nwith open('a'): B = None\n", True),
+        ("try: from base import B\nexcept ImportError: B = None\n", True),
+        ("try: from base import B\nexcept OSError: ...\nelse: B = None\n", True),
+    ],
+)
+def test_an_assignment_that_always_runs_leaves_nothing_of_an_import(
+    project, source, kept
+):
+    testutils.create_module(project, "base").write("class B: ...\n")
+    use = write(project, source)
+    value = project.get_pymodule(use).get_attributes()["B"].get_object()
+    assert (value != pyobjects.get_unknown()) is kept
 
 
 def test_change_signature_follows_a_function_that_a_fallback_rebinds(project):

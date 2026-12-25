@@ -398,7 +398,7 @@ def check_opaque_references(project, pyname, resources, region=None, name=None):
                 continue
         module = project.get_pymodule(resource)
         index = module.get_source_binding_index()
-        for reference in index.opaque_references():
+        for reference in index.opaque_references(name):
             if region is not None:
                 start, _ = codeanalyze.ASTLinesAdapter(module.source_code)[
                     reference.node

@@ -17,6 +17,8 @@ class AssignedName(pynames.AssignedName):
         self.initial_binding = None
         # What bound the name before its first assignment, if anything did.
         self.pre_assignment_binding = None
+        # Whether an assignment outside any block replaces that binding for good.
+        self.is_binding_replaced = False
         self._inference_assignment_limit = None
         self._inference_assignment_context = ()
         self._inference_assignment_ambiguous = False
