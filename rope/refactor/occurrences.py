@@ -407,7 +407,7 @@ def check_opaque_references(project, pyname, resources, region=None, name=None):
                     continue
             if reference.may_reference(pyname):
                 raise exceptions.RefactoringError(
-                    "Cannot refactor a name possibly referenced in an unresolved annotation binding."
+                    "Cannot refactor a name possibly referenced in an unresolved binding."
                 )
 
 
