@@ -114,8 +114,12 @@ instead, see changelog.d/README.md.
   is an unknown object instead of an `AttributeError`. A path-like project root
   reaches `fscommands` as text, so `Project(Path("/"))` works. `is_python_file`
   answers for a file outside every project that is not a Python file; it used to
-  raise `AttributeError`. The public members of resources, matches,
-  `Restructure` and `Project` have type annotations. (@marlon-costa-dc)
+  raise `AttributeError`. More members have type annotations: the constructors
+  of `Resource`, `Restructure` and `Project`, `is_folder`, `Resource.parent`,
+  `Folder.get_child` and `has_child`, `Match.get_ast`, `get_region` of the two
+  match classes, `Project.get_pymodule` and `get_pycore`, and
+  `PyCore.extension_modules`. `Project.get_resource` now returns
+  `File | Folder` for a type checker. (@marlon-costa-dc)
 
 # Release 1.15.2+dc.13
 
