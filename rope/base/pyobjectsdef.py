@@ -12,6 +12,7 @@ from rope.base import (
     exceptions,
     fscommands,
     nameanalyze,
+    pynames,
     pynamesdef,
     pyobjects,
     utils,
@@ -657,11 +658,9 @@ class PyModule(pyobjects.PyModule):
             try:
                 for write in writes:
                     write()
-            except Exception:
+            except BaseException:
                 self._attribute_writes = writes
                 raise
-            # What was inferred between two writes missed the later ones.
-            self._forget_concluded_data()
         return attributes
 
     @utils.prevent_recursion(lambda: {})
@@ -1088,20 +1087,24 @@ class _ExpressionVisitor(ast.RopeNodeVisitor):
         self.visit(node.value)
 
 
-def _names_read_at_once(expression):
-    """Yield the names that evaluating `expression` reads
-
-    The body of a lambda runs only when it is called.
-    """
-    pending = [expression]
+def _read_names(expression):
+    """Return the names that `expression` reads, now and in lambda bodies"""
+    now, in_lambdas = set(), set()
+    pending = [(expression, now, frozenset())]
     while pending:
-        node = pending.pop()
+        node, names, parameters = pending.pop()
         if isinstance(node, ast.Name):
-            yield node.id
+            if node.id not in parameters:
+                names.add(node.id)
         elif isinstance(node, ast.Lambda):
-            pending.append(node.args)
+            pending.append((node.args, names, parameters))
+            own = {arg.arg for arg in ast.walk(node.args) if isinstance(arg, ast.arg)}
+            pending.append((node.body, in_lambdas, parameters | own))
         else:
-            pending.extend(ast.iter_child_nodes(node))
+            pending.extend(
+                (child, names, parameters) for child in ast.iter_child_nodes(node)
+            )
+    return now, in_lambdas
 
 
 class _AssignVisitor(ast.RopeNodeVisitor):
@@ -1163,12 +1166,17 @@ class _AssignVisitor(ast.RopeNodeVisitor):
                 "conditional or chained assignment",
             )
         else:
-            read_names = {
-                name: visitor.names.get(name)
-                for name in _names_read_at_once(self.assigned_ast)
-            }
+            read_now, read_in_lambdas = (
+                {name: self._binding(name) for name in names}
+                for names in _read_names(self.assigned_ast)
+            )
             value = functools.partial(
-                self._written_value, function, node, self.assigned_ast, read_names
+                self._written_value,
+                function,
+                node,
+                self.assigned_ast,
+                read_now,
+                read_in_lambdas,
             )
 
         def write():
@@ -1177,18 +1185,22 @@ class _AssignVisitor(ast.RopeNodeVisitor):
 
         visitor.owner_object._attribute_writes.append(write)
 
-    def _written_value(self, function, target, assigned_ast, read_names):
+    def _binding(self, name):
+        """Return what binds `name` so far, with its number of assignments"""
+        pyname = self.scope_visitor.names.get(name)
+        return pyname, len(getattr(pyname, "assignments", ()))
+
+    def _written_value(self, function, target, assigned_ast, read_now, read_in_lambdas):
         """Infer the value of an attribute write, once the module is visited
 
-        `read_names` maps each name that the value reads to its binding at the
-        write, or to None. A name in the body of a lambda is read later, so it
-        is not there and keeps the last binding of the module.
+        The last two arguments map each name that the value reads to its
+        `_binding()` at the write.
         """
         from rope.base.sourcebindings import SourceValueName
 
         visitor = self.scope_visitor
         names = dict(visitor.names)
-        for name, pyname in read_names.items():
+        for name, (pyname, _) in read_now.items():
             if pyname is None:
                 names.pop(name, None)
             elif isinstance(pyname, pynamesdef.AssignedName):
@@ -1197,6 +1209,13 @@ class _AssignVisitor(ast.RopeNodeVisitor):
                 )
             else:
                 names[name] = pyname
+        for name, binding in read_in_lambdas.items():
+            # A lambda that is the whole value runs later and reads the last
+            # binding. Any other one may run at the write too, and then a name
+            # that is bound again has no single value.
+            runs_later = isinstance(assigned_ast, ast.Lambda) and name not in read_now
+            if not runs_later and binding != self._binding(name):
+                names[name] = pynames.UnboundName()
         builtins_scope = rope.base.pyscopes.Scope(
             visitor.pycore, rope.base.builtins.builtins, None
         )

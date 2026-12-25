@@ -4,7 +4,7 @@ from textwrap import dedent
 
 import pytest
 
-from rope.base import libutils
+from rope.base import evaluate, libutils, pyobjects
 from rope.base.project import Project
 from rope.refactor.rename import Rename
 
@@ -160,6 +160,41 @@ def test_function_attribute_write_follows_the_source_order(tmp_path, writes):
     try:
         scope = libutils.get_string_scope(project, source)
         assert scope["selected"].get_object() is scope["First"].get_object()
+    finally:
+        project.close()
+
+
+def test_lambda_that_may_run_at_the_write_has_no_certain_value(tmp_path):
+    source = (
+        f"{FUNCTION_ATTRIBUTES}kind = First\none.kind = (lambda: kind)()\n"
+        "kind = Second\nselected = one.kind\n"
+    )
+    project = Project(str(tmp_path), ropefolder=None)
+    try:
+        scope = libutils.get_string_scope(project, source)
+        assert scope["selected"].get_object() is pyobjects.get_unknown()
+    finally:
+        project.close()
+
+
+def test_interrupted_attribute_writes_are_applied_on_the_next_read(
+    tmp_path, monkeypatch
+):
+    source = f"{FUNCTION_ATTRIBUTES}one.old = Second\none.kind = First\n"
+    project = Project(str(tmp_path), ropefolder=None)
+    try:
+        with monkeypatch.context() as interrupted:
+
+            def interrupt(scope, node):
+                raise KeyboardInterrupt
+
+            interrupted.setattr(evaluate, "eval_node", interrupt)
+            with pytest.raises(KeyboardInterrupt):
+                module = libutils.get_string_module(project, source)
+                module.get_attributes()
+        assert module["one"].get_object()["kind"].get_object() is (
+            module["First"].get_object()
+        )
     finally:
         project.close()
 
