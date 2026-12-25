@@ -604,6 +604,7 @@ class MoveMethod:
             project,
             destination_module_candidate,
             imports,
+            resolve_binding=resolve_binding,
         )
         planned[destination_resource] = _add_imports_to_module(
             importutils.ImportTools(project), destination_module_candidate, imports
@@ -652,23 +653,121 @@ class MoveMethod:
             cls._require_declaration_expression(
                 argument, "handler decorator", scope, resolve_binding=resolve_binding
             )
-        decorator = evaluate.eval_node(function.parent.get_scope(), decorators[0])
-        if occurrences.unsure_pyname(decorator, unbound=False):
+        decorator_function = cls._returned_decorator(
+            decorators[0], scope, resolve_binding, ()
+        )
+        if decorator_function.decorators:
+            raise exceptions.RefactoringError(
+                "Instance decorator is itself wrapped by another decorator."
+            )
+        factory = decorator_function.parent
+        cls._check_identity_decorator_factory(factory, decorator_function)
+        cls._check_identity_decorator_body(decorator_function)
+
+    @classmethod
+    def _returned_decorator(cls, node, scope, resolve_binding, followed):
+        """Return the one source function that evaluating `node` always gives.
+
+        Inference answers with the first return it can read. A proof needs every
+        return of every factory on the way, so each one is resolved here and all
+        of them must name the same nested function.
+        """
+        if isinstance(node, ast.Call):
+            binding = resolve_binding(scope, node.func)
+        else:
+            binding = resolve_binding(scope, node) if node is not None else None
+        if occurrences.unsure_pyname(binding, unbound=False) or isinstance(
+            binding, pynames.ParameterName
+        ):
             raise exceptions.RefactoringError(
                 "Instance decorator has no proven native identity."
             )
-        decorator_function = decorator.get_object()
-        if not isinstance(decorator_function, pyobjects.PyFunction):
-            raise exceptions.RefactoringError(
-                "Instance decorator does not resolve to a source function."
-            )
-        factory = decorator_function.parent
-        if not isinstance(factory, pyobjects.PyFunction):
+        if not isinstance(node, ast.Call):
+            assignments = getattr(binding, "assignments", ())
+            if (
+                len(assignments) == 1
+                and not assignments[0].levels
+                and not assignments[0].evaluation
+                and isinstance(node, ast.Name)
+                and scope.get_names().get(node.id) is binding
+                and scope.parent.lookup(node.id) is not binding
+                and not any(
+                    isinstance(item, ast.Nonlocal) and node.id in item.names
+                    for item in ast.walk(scope.pyobject.get_ast())
+                )
+            ):
+                return cls._returned_decorator(
+                    assignments[0].ast_node, scope, resolve_binding, followed
+                )
+            returned = binding.get_object()
+            if (
+                not isinstance(node, ast.Name)
+                or not isinstance(returned, pyobjects.PyFunction)
+                or not isinstance(returned.parent, pyobjects.PyFunction)
+                or returned.parent.get_scope() is not scope
+            ):
+                raise exceptions.RefactoringError(
+                    "Instance decorator does not resolve to a source function."
+                )
+            return returned
+        factory = binding.get_object()
+        if not isinstance(factory, pyobjects.PyFunction) or factory in followed:
             raise exceptions.RefactoringError(
                 "Instance decorator factory has no source function."
             )
-        cls._check_identity_decorator_factory(factory, decorator_function)
-        cls._check_identity_decorator_body(decorator_function)
+        cls._check_plain_factory(factory)
+        decorators = [
+            cls._returned_decorator(
+                item.value, factory.get_scope(), resolve_binding, (*followed, factory)
+            )
+            for item in cls._walk_scope(factory.get_ast())
+            if isinstance(item, ast.Return)
+        ]
+        if not decorators or any(
+            item.get_ast() is not decorators[0].get_ast() for item in decorators
+        ):
+            raise exceptions.RefactoringError(
+                "Decorator factory does not return exactly one decorator."
+            )
+        return decorators[0]
+
+    @classmethod
+    def _check_plain_factory(cls, factory):
+        """Refuse a factory whose call may not give what its returns name."""
+        node = factory.get_ast()
+        if isinstance(node, ast.AsyncFunctionDef) or any(
+            isinstance(item, (ast.Yield, ast.YieldFrom))
+            for item in cls._walk_scope(node)
+        ):
+            raise exceptions.RefactoringError(
+                "Decorator factory cannot be asynchronous or a generator."
+            )
+        for decorator in node.decorator_list:
+            wrapper = evaluate.eval_node(factory.parent.get_scope(), decorator)
+            builtin = wrapper and getattr(wrapper.get_object(), "builtin", None)
+            if builtin not in (staticmethod, classmethod):
+                raise exceptions.RefactoringError(
+                    "Decorator factory is wrapped by an unproven decorator."
+                )
+        if not cls._always_leaves(node.body):
+            raise exceptions.RefactoringError(
+                "Decorator factory has a path without an explicit return."
+            )
+
+    @classmethod
+    def _always_leaves(cls, body):
+        """Return whether `body` cannot run past its last statement."""
+        last = body[-1] if body else None
+        if isinstance(last, (ast.Return, ast.Raise)):
+            return True
+        if isinstance(last, ast.If):
+            return cls._always_leaves(last.body) and cls._always_leaves(last.orelse)
+        if isinstance(last, ast.Try):
+            return cls._always_leaves(last.finalbody) or (
+                cls._always_leaves(last.orelse or last.body)
+                and all(cls._always_leaves(item.body) for item in last.handlers)
+            )
+        return False
 
     @staticmethod
     def _check_identity_decorator_factory(factory, decorator_function):
@@ -1618,19 +1717,24 @@ class MoveMethod:
         )
 
     @staticmethod
-    def _check_class_move_imports(project, module, imports):
+    def _check_class_move_imports(
+        project, module, imports, *, resolve_binding=evaluate.eval_node
+    ):
         context = importinfo.ImportContext(project, module.get_resource().parent)
         for info in imports:
             imported_module = libutils.get_string_module(
                 project, info.get_import_statement() + "\n", module.get_resource()
             )
             for name in info.get_imported_names(context):
-                existing = module.get_attributes().get(name)
-                incoming = imported_module.get_attributes().get(name)
+                read = ast.fix_missing_locations(ast.Name(id=name, ctx=ast.Load()))
+                incoming = resolve_binding(imported_module.get_scope(), read)
                 if occurrences.unsure_pyname(incoming, unbound=False) or (
-                    existing is not None
+                    name in module.get_attributes()
                     and (
-                        occurrences.unsure_pyname(existing, unbound=False)
+                        occurrences.unsure_pyname(
+                            existing := resolve_binding(module.get_scope(), read),
+                            unbound=False,
+                        )
                         or not occurrences.same_pyname(existing, incoming)
                     )
                 ):
