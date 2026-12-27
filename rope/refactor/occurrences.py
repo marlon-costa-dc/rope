@@ -398,7 +398,7 @@ def check_opaque_references(project, pyname, resources, region=None, name=None):
                 continue
         module = project.get_pymodule(resource)
         index = module.get_source_binding_index()
-        for reference in index.opaque_references():
+        for reference in index.opaque_references(name):
             if region is not None:
                 start, _ = codeanalyze.ASTLinesAdapter(module.source_code)[
                     reference.node
@@ -407,7 +407,7 @@ def check_opaque_references(project, pyname, resources, region=None, name=None):
                     continue
             if reference.may_reference(pyname):
                 raise exceptions.RefactoringError(
-                    "Cannot refactor a name possibly referenced in an unresolved annotation binding."
+                    "Cannot refactor a name possibly referenced in an unresolved binding."
                 )
 
 

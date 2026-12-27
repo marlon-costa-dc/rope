@@ -1,3 +1,5 @@
+import functools
+
 import rope.base.builtins
 import rope.base.codeanalyze
 import rope.base.evaluate
@@ -10,6 +12,7 @@ from rope.base import (
     exceptions,
     fscommands,
     nameanalyze,
+    pynames,
     pynamesdef,
     pyobjects,
     utils,
@@ -618,6 +621,8 @@ class PyModule(pyobjects.PyModule):
         self.source_code = source
         self.star_imports = []
         self._external_writes_recorded = False
+        # Writes to the attributes of this module's functions, not yet applied.
+        self._attribute_writes = []
         self.visitor_class = _GlobalVisitor
         self.coding = fscommands.read_str_coding(self.source_code)
         super().__init__(pycore, node, resource)
@@ -642,6 +647,21 @@ class PyModule(pyobjects.PyModule):
         except UnicodeDecodeError as e:
             raise exceptions.ModuleSyntaxError(filename, 1, "%s" % (e.reason))
         return source_code, ast_node
+
+    def _get_structural_attributes(self):
+        attributes = super()._get_structural_attributes()
+        if self._attribute_writes and self.structural_attributes is not None:
+            # A written value may need the scopes of this module, which exist
+            # only from here on. In source order, each value sees the writes
+            # above it and none below.
+            writes, self._attribute_writes = self._attribute_writes, []
+            try:
+                for write in writes:
+                    write()
+            except BaseException:
+                self._attribute_writes = writes
+                raise
+        return attributes
 
     @utils.prevent_recursion(lambda: {})
     def _create_concluded_attributes(self):
@@ -679,7 +699,8 @@ class PyModule(pyobjects.PyModule):
         declaration alone does not prove that the name is written.
 
         The second item holds the names that the module may lack once it is
-        imported. A class body runs with the module, unlike a function.
+        imported. A class body runs with the module, unlike a function that no
+        statement of the module calls.
         """
         if "global" not in self.source_code:
             return {}, frozenset()
@@ -702,7 +723,98 @@ class PyModule(pyobjects.PyModule):
                     node, (ast.FunctionDef, ast.AsyncFunctionDef)
                 )
                 pending.extend((child, runs) for child in ast.iter_child_nodes(node))
-        return result, frozenset(result.keys() - executed)
+        certain = executed | self._get_written_globals()
+        return result, frozenset(result.keys() - certain)
+
+    def _get_written_globals(self):
+        """Return the ``global`` names that importing the module always writes.
+
+        Only a call that is a statement of the module, or of a function that
+        such a call runs, counts, and only the direct statements of the
+        function. A literal ``__all__`` promises the names that it lists and
+        hides the others.
+        """
+        body = self.get_ast().body
+        exported = None
+        for node in body:
+            if isinstance(node, ast.Assign) and any(
+                isinstance(target, ast.Name) and target.id == "__all__"
+                for target in node.targets
+            ):
+                exported = None
+                if isinstance(node.value, (ast.List, ast.Tuple)) and all(
+                    isinstance(item, ast.Constant) for item in node.value.elts
+                ):
+                    exported = {item.value for item in node.value.elts}
+        if exported is not None:
+            return exported
+        functions = {}
+        unsure = set()
+        for node in ast.walk(self.get_ast()):
+            if isinstance(node, ast.FunctionDef):
+                if (
+                    node in body
+                    and node.name not in functions
+                    and not node.decorator_list
+                    and not self._yields(node)
+                ):
+                    functions[node.name] = node
+                else:
+                    unsure.add(node.name)
+            elif isinstance(node, (ast.AsyncFunctionDef, ast.ClassDef)):
+                unsure.add(node.name)
+            elif isinstance(node, ast.arg):
+                unsure.add(node.arg)
+            elif isinstance(node, (ast.Import, ast.ImportFrom)):
+                unsure.update(
+                    functions.keys()
+                    & {alias.asname or alias.name for alias in node.names}
+                )
+            elif isinstance(node, ast.Name) and isinstance(
+                node.ctx, (ast.Store, ast.Del)
+            ):
+                if isinstance(node.ctx, ast.Del) or node.id in functions:
+                    unsure.add(node.id)
+        written = set()
+        pending = [body]
+        while pending:
+            shared = set()
+            for node in pending.pop():
+                if not isinstance(node, (ast.FunctionDef, ast.ClassDef)) and any(
+                    isinstance(part, (ast.Return, ast.Raise)) for part in ast.walk(node)
+                ):
+                    break
+                if isinstance(node, ast.Global):
+                    shared.update(node.names)
+                elif isinstance(node, ast.Assign):
+                    written.update(
+                        target.id
+                        for target in node.targets
+                        if isinstance(target, ast.Name) and target.id in shared
+                    )
+                elif isinstance(node, (ast.Import, ast.ImportFrom)):
+                    written.update(
+                        shared.intersection(
+                            alias.asname or alias.name.split(".")[0]
+                            for alias in node.names
+                        )
+                    )
+                elif (
+                    isinstance(node, ast.Expr)
+                    and isinstance(node.value, ast.Call)
+                    and isinstance(node.value.func, ast.Name)
+                    and node.value.func.id not in unsure
+                ):
+                    called = functions.pop(node.value.func.id, None)
+                    if called is not None:
+                        pending.append(called.body)
+        return written - unsure
+
+    @staticmethod
+    def _yields(function):
+        return any(
+            isinstance(node, (ast.Yield, ast.YieldFrom)) for node in ast.walk(function)
+        )
 
     def _create_scope(self):
         return rope.base.pyscopes.GlobalScope(self.pycore, self)
@@ -752,6 +864,15 @@ class PyModule(pyobjects.PyModule):
         from rope.base.sourcebindings import SourceBindingIndex
 
         return SourceBindingIndex(self, _defer_bodies=True)
+
+    def get_string_sequence(self, name, scope=None, *, class_metadata=False):
+        """Read a direct string-sequence declaration such as ``__all__``.
+
+        Only the parsed module is read; no source binding index is built.
+        """
+        from rope.base.sourcebindings import read_string_sequence
+
+        return read_string_sequence(self, name, scope, class_metadata=class_metadata)
 
     @utils.saveit
     def requires_header_bindings(self):
@@ -966,6 +1087,31 @@ class _ExpressionVisitor(ast.RopeNodeVisitor):
         self.visit(node.value)
 
 
+def _read_names(expression):
+    """Return the names that `expression` reads at once and in lambda bodies
+
+    The third item tells whether it calls something, which may run a lambda.
+    """
+    at_once, in_lambdas = set(), set()
+    calls = False
+    pending = [(expression, at_once, frozenset())]
+    while pending:
+        node, names, parameters = pending.pop()
+        if isinstance(node, ast.Name):
+            if node.id not in parameters:
+                names.add(node.id)
+        elif isinstance(node, ast.Lambda):
+            pending.append((node.args, names, parameters))
+            own = {arg.arg for arg in ast.walk(node.args) if isinstance(arg, ast.arg)}
+            pending.append((node.body, in_lambdas, parameters | own))
+        else:
+            calls = calls or isinstance(node, ast.Call) and names is at_once
+            pending.extend(
+                (child, names, parameters) for child in ast.iter_child_nodes(node)
+            )
+    return at_once, in_lambdas, calls
+
+
 class _AssignVisitor(ast.RopeNodeVisitor):
     def __init__(self, scope_visitor):
         self.scope_visitor = scope_visitor
@@ -1018,31 +1164,79 @@ class _AssignVisitor(ast.RopeNodeVisitor):
         ):
             return
         if visitor.depth != 1 or len(self.assigned_targets) != 1:
-            function.assigned_attributes[node.attr] = self._unresolved_attribute(
-                function, node, "conditional or chained assignment"
+            value = functools.partial(
+                self._unresolved_attribute,
+                function,
+                node,
+                "conditional or chained assignment",
             )
+        else:
+            at_once, in_lambdas, calls = _read_names(self.assigned_ast)
+            if isinstance(self.assigned_ast, ast.Lambda):
+                # Its body runs only when something calls the attribute.
+                at_once -= in_lambdas
+                calls = False
+            value = functools.partial(
+                self._written_value,
+                function,
+                node,
+                self.assigned_ast,
+                {name: self._binding(name) for name in at_once},
+                {
+                    name: self._binding(name)
+                    for name in in_lambdas
+                    if calls or name in at_once
+                },
+            )
+
+        def write():
+            function.assigned_attributes[node.attr] = value()
             function.attributes.set(None)
-            return
+
+        visitor.owner_object._attribute_writes.append(write)
+
+    def _binding(self, name):
+        """Return what binds `name` so far, with its number of assignments"""
+        pyname = self.scope_visitor.names.get(name)
+        return pyname, len(getattr(pyname, "assignments", ()))
+
+    def _written_value(self, function, target, assigned_ast, read, uncertain):
+        """Infer the value of an attribute write, once the module is visited
+
+        Both `read` and `uncertain` map names in the value to their
+        `_binding()` at the write. The first are read at the write. The second
+        may also be read later, by a lambda. A name that only a later call of
+        a lambda reads is in neither, and has the last binding of the module.
+        """
+        from rope.base.sourcebindings import SourceValueName
+
+        visitor = self.scope_visitor
+        names = dict(visitor.names)
+        for name, (pyname, _) in read.items():
+            if pyname is None:
+                names.pop(name, None)
+            elif isinstance(pyname, pynamesdef.AssignedName):
+                names[name] = SourceValueName(
+                    pyname, pyname.get_object(read_node=assigned_ast)
+                )
+            else:
+                names[name] = pyname
+        for name, binding in uncertain.items():
+            if binding != self._binding(name):
+                # The name is bound again, so it has no single value.
+                names[name] = pynames.UnboundName()
         builtins_scope = rope.base.pyscopes.Scope(
             visitor.pycore, rope.base.builtins.builtins, None
         )
-        scope = rope.base.pyscopes.TemporaryScope(
-            visitor.pycore, builtins_scope, visitor.names
-        )
+        scope = rope.base.pyscopes.TemporaryScope(visitor.pycore, builtins_scope, names)
         scope.pyobject = visitor.owner_object
-        value = rope.base.evaluate.eval_node(scope, self.assigned_ast)
+        value = rope.base.evaluate.eval_node(scope, assigned_ast)
         if value is None:
-            function.assigned_attributes[node.attr] = self._unresolved_attribute(
-                function, node, "unresolved assignment value"
+            return self._unresolved_attribute(
+                function, target, "unresolved assignment value"
             )
-            function.attributes.set(None)
-            return
-        from rope.base.sourcebindings import SourceValueName
-
-        function.assigned_attributes[node.attr] = SourceValueName(
-            value, value.get_object()
-        )
-        function.attributes.set(None)
+        source = value.source_pyname if isinstance(value, SourceValueName) else value
+        return SourceValueName(source, value.get_object())
 
     @staticmethod
     def _unresolved_attribute(function, target, reason):
@@ -1211,7 +1405,27 @@ class _ScopeVisitor(_ExpressionVisitor):
         if isinstance(pyname, pynamesdef.AssignedName):
             if assignment is not None:
                 pyname.assignments.append(assignment)
+                if pyname.pre_assignment_binding is not None and self._always_assigns(
+                    self.owner_object.get_ast().body, assignment.ast_node
+                ):
+                    pyname.is_binding_replaced = True
             self.names[name] = pyname
+
+    def _always_assigns(self, statements, value):
+        """Tell whether a statement that always runs assigns `value`
+
+        The body of a ``with`` does not count: its context manager may hide an
+        exception that comes before the assignment.
+        """
+        return any(
+            (
+                self._always_assigns(statement.finalbody, value)
+                if isinstance(statement, (ast.Try, ast.TryStar))
+                else isinstance(statement, (ast.Assign, ast.AnnAssign))
+                and statement.value is value
+            )
+            for statement in statements
+        )
 
     def _update_evaluated(
         self, targets, assigned, evaluation="", eval_type=False, type_hint=None

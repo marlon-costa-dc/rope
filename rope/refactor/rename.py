@@ -11,6 +11,7 @@ from rope.base import (
     libutils,
     pynames,
     pyobjects,
+    pyobjectsdef,
     taskhandle,
     worder,
 )
@@ -97,11 +98,29 @@ class Rename:
                     self._raise_external_error()
                 # The attribute is a variable of a module of the project.
                 return
+            if self._is_class_import(owner):
+                return
         module, _ = self.old_pyname.get_definition_location()
         if isinstance(self.old_pyname, builtins.BuiltinName) or (
             module is not None and not self._has_reachable_definition(self.old_pyname)
         ):
             self._raise_external_error()
+
+    def _is_class_import(self, owner):
+        """Tell whether an import in a class of the project binds the attribute"""
+        if not isinstance(owner, pyobjects.AbstractClass):
+            owner = owner.get_type()
+        if not isinstance(owner, pyobjectsdef.PyClass):
+            return False
+        for pyclass in pyobjectsdef._inheritance_order(owner):
+            if not isinstance(pyclass, pyobjectsdef.PyClass):
+                continue
+            pyname = pyclass._get_structural_attributes().get(self.old_name)
+            if pyname is not None:
+                return isinstance(
+                    pyname, (pynames.ImportedModule, pynames.ImportedName)
+                ) and self._is_reachable(pyclass.get_module().get_resource())
+        return False
 
     def _raise_external_error(self):
         raise exceptions.RefactoringError(

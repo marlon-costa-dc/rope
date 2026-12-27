@@ -137,6 +137,46 @@ def test_assignment_docstrings_are_bound_to_the_next_statement(tmp_path):
         project.close()
 
 
+def test_class_layout_locates_the_class_docstring(tmp_path):
+    project = Project(str(tmp_path), save_objectdb=False, save_history=False)
+    try:
+        source = dedent('''\
+            class Documented:
+                # Não é a docstring.
+                ("a" " café")
+                x = 1
+
+            class Inline: "one line"
+
+            class Late:
+                x = 1
+                "documents x, not the class"
+
+            class Bytes:
+                b"binary"
+
+            class Formatted:
+                f"computed"
+        ''')
+        resource = project.root.create_file("classes.py")
+        resource.write(source)
+        module = project.get_pymodule(resource)
+        index = module.get_source_binding_index()
+        found = {}
+        for scope in module.get_scope().get_scopes():
+            region = index.class_layout(scope).docstring
+            found[scope.pyobject.get_name()] = region and source[slice(*region)]
+        assert found == {
+            "Documented": '("a" " café")',
+            "Inline": '"one line"',
+            "Late": None,
+            "Bytes": None,
+            "Formatted": None,
+        }
+    finally:
+        project.close()
+
+
 def test_annotation_context_excludes_the_assignment_value(tmp_path):
     from rope.base.libutils import get_string_module
 

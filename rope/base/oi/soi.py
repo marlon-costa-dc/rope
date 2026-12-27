@@ -148,9 +148,10 @@ def _earlier_value(pyname):
 
     The first assignment replaces the binding. As with an earlier assignment,
     its value still counts when no later one is known, for instance in
-    ``try: import a`` / ``except ImportError: a = None``.
+    ``try: import a`` / ``except ImportError: a = None``. An assignment outside
+    any block always runs, so nothing of the binding is left after it.
     """
-    if pyname.pre_assignment_binding is None:
+    if pyname.pre_assignment_binding is None or pyname.is_binding_replaced:
         return None
     return pyname.pre_assignment_binding.get_object()
 

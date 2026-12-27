@@ -5,6 +5,7 @@ only after construction, so looking up a decorator cannot recursively build a
 partially published index.  Source identities never contain call-time values.
 """
 
+import bisect
 import io
 import re
 import sys
@@ -269,6 +270,7 @@ class SourceClassLayout:
     decorators: tuple[tuple[int, int], ...]
     type_parameters: tuple[tuple[str, tuple[int, int]], ...]
     annotated_bindings: tuple[tuple[tuple[int, int], pynames.PyName | None, bool], ...]
+    docstring: tuple[int, int] | None = None
 
 
 @dataclass(frozen=True)
@@ -826,6 +828,60 @@ class AnnotationEnvironment(BindingEnvironment):
         return self.get_names()
 
 
+class _ClassReadEnvironment:
+    """The names that one expression of a class body can read where it stands.
+
+    A class body runs from top to bottom, and a name that it has not bound yet
+    comes from the module, although the class binds the same name later.
+    """
+
+    def __init__(self, index, node, environment):
+        self.index = index
+        self.node = node
+        self.environment = environment
+        self.reference = (
+            environment.structural_reference
+            if isinstance(environment, _GenericOwnerEnvironment)
+            else environment
+        )
+        self.opaque_names = None
+
+    def lookup(self, name):
+        names, *outer_names = self.index._class_lexical_symbols(self.reference.node)
+        if name not in names or any(name in outer for outer in outer_names):
+            return self.environment.lookup(name)
+        status = self.index._class_binding_before(self.reference.node, name, self.node)
+        if status == "bound":
+            return self.environment.lookup(name)
+        fallback = self.index._class_fallback(self.reference, name)
+        outer = fallback.lookup(name)
+        if status == "absent" and outer is not None:
+            return outer
+        if outer is None:
+            # Nothing else can give the name.
+            return self.environment.lookup(name)
+        if self.opaque_names is None:
+            self.opaque_names = {}
+        if name not in self.opaque_names:
+            self.opaque_names[name] = OpaqueSourceName(
+                self, name, self.node, (self.environment, fallback)
+            )
+        return self.opaque_names[name]
+
+    def _propagated_lookup(self, name):
+        return self.environment._propagated_lookup(name)
+
+    def get_names(self):
+        names = dict(self.environment.get_names())
+        for name in self.index._class_lexical_symbols(self.reference.node)[0]:
+            if name in names and self.lookup(name) is not names[name]:
+                del names[name]
+        return names
+
+    def __getattr__(self, name):
+        return getattr(self.environment, name)
+
+
 class TypeAliasEnvironment(AnnotationEnvironment):
     """A lazy alias resolver with its own canonical type parameters."""
 
@@ -1142,6 +1198,114 @@ class SourceLambdaFunction(pyobjects.AbstractFunction):
         return result.get_object() if result is not None else pyobjects.get_unknown()
 
 
+def _literal_strings(value):
+    """Return the strings of a literal list, tuple or set, else None."""
+    if isinstance(value, (ast.List, ast.Tuple, ast.Set)) and all(
+        isinstance(item, ast.Constant) and isinstance(item.value, str)
+        for item in value.elts
+    ):
+        return tuple(item.value for item in value.elts)
+    return None
+
+
+def read_string_sequence(pymodule, name, scope=None, *, class_metadata=False):
+    """Read a direct string-sequence declaration from the parse of `pymodule`."""
+    if scope is not None and class_metadata:
+        raise ValueError("Select either an explicit scope or class metadata")
+    if scope is not None and not isinstance(
+        scope, (pyscopes.GlobalScope, pyscopes.ClassScope)
+    ):
+        raise TypeError("Assignment query requires a module or class scope")
+    if scope is not None and scope.pyobject.get_module() is not pymodule:
+        raise ValueError("Assignment scope belongs to another source module")
+    module_body = pymodule.get_ast().body
+    body = module_body if scope is None else scope.pyobject.get_ast().body
+    visited = set()
+    declared = False
+    suffix = ()
+    before = None
+    forward = False
+    while (id(body), name, before) not in visited:
+        # Python binds the last direct assignment; a later ``+=`` extends
+        # it and a bare annotation never rebinds an assigned name.
+        found = False
+        value = None
+        extensions = []
+        for statement in body:
+            if (
+                before is not None
+                and (statement.lineno, statement.col_offset) >= before
+                and found
+            ):
+                break
+            if isinstance(statement, ast.AugAssign):
+                if (
+                    found
+                    and isinstance(statement.target, ast.Name)
+                    and statement.target.id == name
+                ):
+                    extensions.append(statement)
+                continue
+            if isinstance(statement, ast.Assign):
+                targets = statement.targets
+            elif isinstance(statement, ast.AnnAssign):
+                targets = (statement.target,)
+            else:
+                continue
+            if not any(
+                isinstance(target, ast.Name) and target.id == name for target in targets
+            ) or (found and statement.value is None):
+                continue
+            found = True
+            declaration = statement
+            if (
+                before is not None
+                and (statement.lineno, statement.col_offset) >= before
+            ):
+                forward = True
+            value = statement.value
+            extensions = []
+        if not found:
+            if class_metadata and not declared:
+                class_metadata = False
+                classes = [
+                    node for node in module_body if isinstance(node, ast.ClassDef)
+                ]
+                if len(classes) == 1:
+                    body = classes[0].body
+                    continue
+            return () if declared else None
+        visited.add((id(body), name, before))
+        declared = True
+        extended = ()
+        for extension in extensions:
+            items = _literal_strings(extension.value)
+            if not isinstance(extension.op, ast.Add) or items is None:
+                return ()
+            extended += items
+        suffix = extended + suffix
+        if isinstance(value, (ast.List, ast.Tuple, ast.Set)):
+            items = _literal_strings(value)
+            return () if forward or items is None else items + suffix
+        if (
+            isinstance(value, ast.Call)
+            and isinstance(value.func, ast.Name)
+            and value.func.id in {"tuple", "list", "set", "frozenset"}
+            and len(value.args) == 1
+            and not value.keywords
+        ):
+            value = value.args[0]
+        if not isinstance(value, ast.Name):
+            return ()
+        name = value.id
+        # References read the binding at the declaration, not at the end
+        # of the module. Follow a forward-only reference only to report a
+        # cycle; it cannot supply a value.
+        before = declaration.lineno, declaration.col_offset
+        body = module_body
+    raise ValueError("Cyclic native string-sequence declaration: %s" % name)
+
+
 class SourceBindingIndex:
     def __init__(self, pymodule, *, _defer_bodies=False):
         self.pymodule = pymodule
@@ -1167,7 +1331,7 @@ class SourceBindingIndex:
         # Contexts whose node can be an opaque annotation reference, keyed by
         # node id (mirroring node_contexts).  Recorded during the walk so
         # `opaque_references` scans only these instead of every context.
-        self._annotation_name_contexts = {}
+        self._opaque_name_contexts = {}
         self.lines = codeanalyze.ASTLinesAdapter(self.source)
         tree = pymodule.get_ast()
         self.global_reference = _StructuralReference(self, tree)
@@ -1176,6 +1340,7 @@ class SourceBindingIndex:
         self._preparing_headers = False
         self._class_symbols = {}
         self._statement_names = {}
+        self._class_indexes = {}
         self.future_annotations = any(
             isinstance(node, ast.ImportFrom)
             and node.module == "__future__"
@@ -1641,6 +1806,9 @@ class SourceBindingIndex:
         lineno = getattr(node, "lineno", _NO_LINENO)
         if lineno is _NO_LINENO and not isinstance(node, ast.Module):
             return None
+        ordered = self._is_class_read(node, environment, annotation)
+        if ordered:
+            environment = _ClassReadEnvironment(self, node, environment)
         if annotation is None:
             context = SourceContext(
                 environment, owner, node, role, branch_context=self._branch_context
@@ -1659,8 +1827,10 @@ class SourceBindingIndex:
                 ),
                 self._branch_context,
             )
-            if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load):
-                self._annotation_name_contexts[id(node)] = context
+        if (ordered or annotation is not None) and (
+            isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load)
+        ):
+            self._opaque_name_contexts[id(node)] = context
         key = id(node)
         self.node_contexts[key] = context
         if lineno is not _NO_LINENO:
@@ -1673,6 +1843,29 @@ class SourceBindingIndex:
             else:
                 self.fragments[position] = fragment
         return context
+
+    def _is_class_read(self, node, environment, annotation):
+        """Tell whether a class body reads a name of the class where it stands"""
+        if not (
+            isinstance(node, (ast.Name, ast.Attribute))
+            and isinstance(
+                environment, (_StructuralReference, _GenericOwnerEnvironment)
+            )
+            and isinstance(environment.node, ast.ClassDef)
+            and (annotation is None or self.policy.mode == "eager")
+        ):
+            return False
+        while isinstance(node, ast.Attribute):
+            node = node.value
+        if not isinstance(node, ast.Name):
+            return True
+        names, globals_, nonlocals = self._class_lexical_symbols(environment.node)
+        return (
+            isinstance(node.ctx, ast.Load)
+            and node.id in names
+            and node.id not in globals_
+            and node.id not in nonlocals
+        )
 
     def absolute_import_roots(self):
         """Return absolute import roots from the existing declaration index."""
@@ -1740,6 +1933,7 @@ class SourceBindingIndex:
             )
         return SourceClassLayout(
             region=(start, end),
+            docstring=self._string_statement(node.body, 0),
             header=(start, body_start),
             header_end=start + colon + 1,
             body=(body_start, end),
@@ -2208,7 +2402,7 @@ class SourceBindingIndex:
         tokens = (
             ()
             if isinstance(value, ast.Constant) and value.value is None
-            else self._string_sequence_tokens(value, self._literal_strings(value))
+            else self._string_sequence_tokens(value, _literal_strings(value))
         )
         return SourceStringSequence(
             keyword.arg, self._span(keyword.value), self._span(value), tokens
@@ -2324,6 +2518,17 @@ class SourceBindingIndex:
             found = True
         return found
 
+    def _string_statement(self, body, position):
+        """Return the region of the statement at ``position`` if it is a string."""
+        for statement in body[position : position + 1]:
+            if (
+                isinstance(statement, ast.Expr)
+                and isinstance(statement.value, ast.Constant)
+                and isinstance(statement.value.value, str)
+            ):
+                return self._span(statement)
+        return None
+
     def assignment_layouts(
         self,
         scope=None,
@@ -2355,7 +2560,7 @@ class SourceBindingIndex:
             if name is not None and all(target != name for target, _ in selected):
                 continue
             value = node.value
-            strings = self._literal_strings(value)
+            strings = _literal_strings(value)
             annotation = getattr(node, "annotation", None)
             root = value
             while isinstance(root, ast.Attribute):
@@ -2367,15 +2572,8 @@ class SourceBindingIndex:
                 isinstance(node, (ast.Assign, ast.AnnAssign))
                 and len(targets) == 1
                 and isinstance(targets[0], (ast.Name, ast.Attribute))
-                and position + 1 < len(body)
             ):
-                following = body[position + 1]
-                if (
-                    isinstance(following, ast.Expr)
-                    and isinstance(following.value, ast.Constant)
-                    and isinstance(following.value.value, str)
-                ):
-                    docstring = self._span(following)
+                docstring = self._string_statement(body, position + 1)
             assignments.append(
                 SourceAssignmentLayout(
                     kind=type(node).__name__,
@@ -2414,113 +2612,11 @@ class SourceBindingIndex:
             )
         return tuple(assignments)
 
-    @staticmethod
-    def _literal_strings(value):
-        """Return the strings of a literal list, tuple or set, else None."""
-        if isinstance(value, (ast.List, ast.Tuple, ast.Set)) and all(
-            isinstance(item, ast.Constant) and isinstance(item.value, str)
-            for item in value.elts
-        ):
-            return tuple(item.value for item in value.elts)
-        return None
-
     def assignment_string_sequence(self, name, scope=None, *, class_metadata=False):
         """Read a direct string-sequence declaration from the existing parse."""
-        if scope is not None and class_metadata:
-            raise ValueError("Select either an explicit scope or class metadata")
-        if scope is not None and not isinstance(
-            scope, (pyscopes.GlobalScope, pyscopes.ClassScope)
-        ):
-            raise TypeError("Assignment query requires a module or class scope")
-        if scope is not None and scope.pyobject.get_module() is not self.pymodule:
-            raise ValueError("Assignment scope belongs to another source module")
-        module_body = self.pymodule.get_ast().body
-        body = module_body if scope is None else scope.pyobject.get_ast().body
-        visited = set()
-        declared = False
-        suffix = ()
-        before = None
-        forward = False
-        while (id(body), name, before) not in visited:
-            # Python binds the last direct assignment; a later ``+=`` extends
-            # it and a bare annotation never rebinds an assigned name.
-            found = False
-            value = None
-            extensions = []
-            for statement in body:
-                if (
-                    before is not None
-                    and (statement.lineno, statement.col_offset) >= before
-                    and found
-                ):
-                    break
-                if isinstance(statement, ast.AugAssign):
-                    if (
-                        found
-                        and isinstance(statement.target, ast.Name)
-                        and statement.target.id == name
-                    ):
-                        extensions.append(statement)
-                    continue
-                if isinstance(statement, ast.Assign):
-                    targets = statement.targets
-                elif isinstance(statement, ast.AnnAssign):
-                    targets = (statement.target,)
-                else:
-                    continue
-                if not any(
-                    isinstance(target, ast.Name) and target.id == name
-                    for target in targets
-                ) or (found and statement.value is None):
-                    continue
-                found = True
-                declaration = statement
-                if (
-                    before is not None
-                    and (statement.lineno, statement.col_offset) >= before
-                ):
-                    forward = True
-                value = statement.value
-                extensions = []
-            if not found:
-                if class_metadata and not declared:
-                    class_metadata = False
-                    classes = [
-                        node for node in module_body if isinstance(node, ast.ClassDef)
-                    ]
-                    if len(classes) == 1:
-                        body = classes[0].body
-                        continue
-                return () if declared else None
-            visited.add((id(body), name, before))
-            declared = True
-            extended = ()
-            for extension in extensions:
-                items = self._literal_strings(extension.value)
-                if not isinstance(extension.op, ast.Add) or items is None:
-                    return ()
-                extended += items
-            suffix = extended + suffix
-            if isinstance(value, (ast.List, ast.Tuple, ast.Set)):
-                items = self._literal_strings(value)
-                return () if forward or items is None else items + suffix
-            if (
-                isinstance(value, ast.Call)
-                and isinstance(value.func, ast.Name)
-                and value.func.id in {"tuple", "list", "set", "frozenset"}
-                and len(value.args) == 1
-                and not value.keywords
-            ):
-                value = value.args[0]
-            if not isinstance(value, ast.Name):
-                return ()
-            name = value.id
-            # References read the binding at the declaration, not at the end
-            # of the module. Follow a forward-only reference only to report a
-            # cycle; it cannot supply a value.
-            before = declaration.lineno, declaration.col_offset
-            body = module_body
-        raise ValueError("Cyclic native string-sequence declaration: %s" % name)
+        return read_string_sequence(
+            self.pymodule, name, scope, class_metadata=class_metadata
+        )
 
     def context_at(self, offset):
         self._materialize_at(offset)
@@ -2652,11 +2748,12 @@ class SourceBindingIndex:
             finally:
                 self._preparing_headers = False
 
-    def opaque_references(self):
+    def opaque_references(self, name=None):
+        """Return the references that may read more than one binding of a name."""
         known = {id(reference.node) for reference in self._opaque_references}
-        for context in self._annotation_name_contexts.values():
+        for context in self._opaque_name_contexts.values():
             node = context.source_node
-            if id(node) not in known:
+            if id(node) not in known and name in (None, node.id):
                 binding = context.environment.lookup(node.id)
                 if isinstance(binding, OpaqueSourceName):
                     self._opaque_references.append(
@@ -3165,7 +3262,31 @@ class SourceBindingIndex:
         return names, globals_, nonlocals
 
     def _class_binding_before(self, node, name, expression):
-        return self._suite_binding_before(node.body, name, expression, "absent")
+        # Only the statements that bind the name, and the one that holds the
+        # expression, matter; a large class reads thousands of names.
+        starts, binding = self._class_statements(node)
+        statements = binding.get(name, [])
+        if expression is not None:
+            holder = bisect.bisect(starts, (expression.lineno, expression.col_offset))
+            before = bisect.bisect_left(statements, holder - 1)
+            statements = statements[:before] + [max(holder - 1, 0)]
+        return self._suite_binding_before(
+            [node.body[index] for index in statements], name, expression, "absent"
+        )
+
+    def _class_statements(self, node):
+        """Index the statements of a class body by start and by bound name."""
+        found = self._class_indexes.get(id(node))
+        if found is None:
+            starts = []
+            binding = {}
+            for index, statement in enumerate(node.body):
+                first = (getattr(statement, "decorator_list", None) or [statement])[0]
+                starts.append((first.lineno, first.col_offset))
+                for name in self._statement_symbols(statement):
+                    binding.setdefault(name, []).append(index)
+            found = self._class_indexes[id(node)] = (starts, binding)
+        return found
 
     def _suite_binding_before(self, statements, name, expression, status):
         for statement in statements:
@@ -3195,16 +3316,16 @@ class SourceBindingIndex:
                     if statement.returns is not None:
                         headers.append(statement.returns)
                 for header in headers:
-                    if expression is header:
+                    if self._contains([header], expression):
                         if self._header_binding_status(header, name) != "absent":
                             return "ambiguous"
                         return status
-                    if expression is not None and statement.lineno > expression.lineno:
+                    if self._starts_after(statement, expression):
                         break
                     header_status = self._header_binding_status(header, name)
                     if header_status != "absent":
                         status = header_status
-                if expression is not None and statement.lineno >= expression.lineno:
+                if self._starts_after(statement, expression):
                     break
                 if statement.name == name:
                     status = "bound"
@@ -3215,12 +3336,23 @@ class SourceBindingIndex:
                 return self._compound_binding_before(
                     statement, name, expression, status
                 )
-            if expression is not None and statement.lineno >= expression.lineno:
+            if self._contains([statement], expression):
+                if name in self._statement_symbols(statement) and any(
+                    self._header_binding_status(part, name) != "absent"
+                    for part in ast.iter_child_nodes(statement)
+                    if isinstance(part, (ast.expr, ast.keyword))
+                ):
+                    return "ambiguous"
+                return status
+            if self._starts_after(statement, expression):
                 break
             if name not in self._statement_symbols(statement):
                 continue
             if isinstance(statement, _COMPOUND_TYPES):
-                status = "ambiguous"
+                if self._every_branch_binds(statement, name):
+                    status = "bound"
+                elif status != "bound" or self._may_unbind(statement, name):
+                    status = "ambiguous"
             elif isinstance(statement, ast.Delete) and self._targets_name(
                 statement.targets, name
             ):
@@ -3239,6 +3371,13 @@ class SourceBindingIndex:
                 # Only a nested walrus is left, and it may not have run.
                 status = "ambiguous"
         return status
+
+    @staticmethod
+    def _starts_after(statement, expression):
+        return expression is not None and (
+            (statement.lineno, statement.col_offset)
+            > (expression.lineno, expression.col_offset)
+        )
 
     def _statement_symbols(self, statement):
         names = self._statement_names.get(id(statement))
@@ -3277,21 +3416,43 @@ class SourceBindingIndex:
         """Read a compound statement containing expression, only up to it."""
         # headers and earlier may have bound the name before suite starts.
         headers, earlier, suite = [], [], []
-        was_bound = status == "bound"
         if isinstance(statement, ast.If):
             headers = [statement.test]
-            suite = statement.orelse
             if self._contains(statement.body, expression):
                 suite = statement.body
+            elif self._contains(statement.orelse, expression):
+                suite = statement.orelse
         elif isinstance(statement, ast.With):
-            headers, suite = statement.items, statement.body
+            if self._contains(statement.body, expression):
+                headers, suite = statement.items, statement.body
+            else:
+                for item in statement.items:
+                    headers.append(item.context_expr)
+                    if self._contains([item.context_expr], expression):
+                        break
+                    headers += filter(None, [item.optional_vars])
         elif isinstance(statement, ast.Match):
             headers = [statement.subject]
             for case in statement.cases:
+                if self._contains(headers, expression):
+                    break
                 headers += filter(None, [case.pattern, case.guard])
                 if self._contains(case.body, expression):
                     suite = case.body
                     break
+        elif isinstance(statement, ast.For) and self._contains(
+            [statement.iter], expression
+        ):
+            headers = [statement.iter]
+        elif isinstance(statement, (ast.For, ast.While)) and self._contains(
+            statement.orelse, expression
+        ):
+            headers = [
+                getattr(statement, field)
+                for field in ("target", "iter", "test")
+                if hasattr(statement, field)
+            ]
+            earlier, suite = statement.body, statement.orelse
         elif isinstance(statement, (ast.For, ast.While)):
             # An earlier iteration may have run any part of the loop.
             earlier = [statement]
@@ -3314,11 +3475,46 @@ class SourceBindingIndex:
                     break
                 if isinstance(statement, ast.TryStar):
                     earlier.append(handler)
-        if any(name in self._statement_symbols(node) for node in headers + earlier):
+        before = headers + earlier
+        if any(name in self._statement_symbols(node) for node in before) and (
+            status != "bound" or any(self._may_unbind(node, name) for node in before)
+        ):
             status = "ambiguous"
-        status = self._suite_binding_before(suite, name, expression, status)
-        # The class namespace cannot tell which of the statement's bindings it holds.
-        return "ambiguous" if status == "bound" and not was_bound else status
+        return self._suite_binding_before(suite, name, expression, status)
+
+    def _every_branch_binds(self, statement, name):
+        """Tell whether the name is bound whichever way the statement ends"""
+
+        def binds(suite):
+            return isinstance(suite[-1], ast.Raise) or (
+                self._suite_binding_before(suite, name, None, "absent") == "bound"
+            )
+
+        if isinstance(statement, ast.If):
+            return bool(statement.orelse) and all(
+                map(binds, (statement.body, statement.orelse))
+            )
+        if isinstance(statement, (ast.Try, ast.TryStar)):
+            if statement.finalbody and binds(statement.finalbody):
+                return True
+            return binds(statement.body + statement.orelse) and all(
+                handler.name != name and binds(handler.body)
+                for handler in statement.handlers
+            )
+        return False
+
+    @staticmethod
+    def _may_unbind(statement, name):
+        """Tell whether the statement can delete the name that it found bound"""
+        return any(
+            (isinstance(node, ast.ExceptHandler) and node.name == name)
+            or (
+                isinstance(node, ast.Name)
+                and isinstance(node.ctx, ast.Del)
+                and node.id == name
+            )
+            for node in ast.walk(statement)
+        )
 
     def _contains(self, statements, expression):
         if expression is None or not statements:
