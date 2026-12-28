@@ -450,7 +450,10 @@ class PyClass(pyobjects.PyClass):
                 result.update(base.get_attributes())
             return result
         for ancestor in reversed(mro[1:]):
-            result.update(ancestor._get_own_attributes())
+            if isinstance(ancestor, pyobjects.PyClass):
+                result.update(ancestor._get_structural_attributes())
+            else:
+                result.update(ancestor.get_attributes())
         return result
 
     def _get_own_attributes(self):
