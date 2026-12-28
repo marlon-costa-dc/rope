@@ -1,6 +1,7 @@
 """This module can be used for finding similar code"""
 
 import re
+from functools import partial
 
 import rope.base.builtins  # Use full qualification for clarity.
 import rope.refactor.wildcards  # Use full qualification for clarity.
@@ -25,9 +26,7 @@ class SimilarFinder:
         """Construct a SimilarFinder"""
         self.source = pymodule.source_code
         try:
-            self.raw_finder = RawSimilarFinder(
-                pymodule.source_code, pymodule.get_ast(), self._does_match
-            )
+            self.raw_finder = RawSimilarFinder(pymodule.source_code, pymodule.get_ast())
         except MismatchedTokenError:
             print("in file %s" % pymodule.resource.path)
             raise
@@ -44,7 +43,6 @@ class SimilarFinder:
     def get_matches(self, code, args=None, start=0, end=None):
         if args is None:
             args = {}
-        self.args = args
         if end is None:
             end = len(self.source)
         skip_region = None
@@ -52,14 +50,20 @@ class SimilarFinder:
             resource, region = args[""]["skip"]
             if resource == self.pymodule.get_resource():
                 skip_region = region
-        return self.raw_finder.get_matches(code, start=start, end=end, skip=skip_region)
+        return self.raw_finder.get_matches(
+            code,
+            start=start,
+            end=end,
+            skip=skip_region,
+            does_match=partial(self._does_match, dict(args)),
+        )
 
     def get_match_regions(self, *args, **kwds):
         for match in self.get_matches(*args, **kwds):
             yield match.get_region()
 
-    def _does_match(self, node, name):
-        arg = self.args.get(name, "")
+    def _does_match(self, args, node, name):
+        arg = args.get(name, "")
         kind = "default"
         if isinstance(arg, (tuple, list)):
             kind = arg[0]
@@ -89,12 +93,13 @@ class RawSimilarFinder:
 
     def _init_using_ast(self, node, source):
         self.source = source
-        self._matched_asts = {}
+        self._patterns = {}
+        self._fixed_parts = None
         if not hasattr(node, "region"):
             patchedast.patch_ast(node, source)
         self.ast = node
 
-    def get_matches(self, code, start=0, end=None, skip=None):
+    def get_matches(self, code, start=0, end=None, skip=None, *, does_match=None):
         """Search for `code` in source and return a list of `Match`-es
 
         `code` can contain wildcards.  ``${name}`` matches normal
@@ -105,19 +110,27 @@ class RawSimilarFinder:
         """
         if end is None:
             end = len(self.source)
-        for match in self._get_matched_asts(code):
+        if code not in self._patterns:
+            pattern = self._create_pattern(code)
+            self._patterns[code] = pattern, _fixed_parts(pattern)
+        pattern, required = self._patterns[code]
+        if required:
+            if self._fixed_parts is None:
+                self._fixed_parts = _fixed_parts(self.ast)
+            if not required <= self._fixed_parts:
+                return
+        matcher = _ASTMatcher(
+            self.ast,
+            pattern,
+            does_match or self.does_match,
+            region=(start, end),
+        )
+        for match in matcher.find_matches():
             match_start, match_end = match.get_region()
             if start <= match_start and match_end <= end:
                 if skip is not None and (skip[0] < match_end and skip[1] > match_start):
                     continue
                 yield match
-
-    def _get_matched_asts(self, code):
-        if code not in self._matched_asts:
-            wanted = self._create_pattern(code)
-            matches = _ASTMatcher(self.ast, wanted, self.does_match).find_matches()
-            self._matched_asts[code] = matches
-        return self._matched_asts[code]
 
     def _create_pattern(self, expression):
         expression = self._replace_wildcards(expression)
@@ -138,14 +151,37 @@ class RawSimilarFinder:
         return template.substitute(mapping)
 
 
+def _fixed_parts(tree):
+    """Return the plain values, such as names, that a match has to repeat.
+
+    Wildcards are left out: what they match is decided by their constraints.
+    """
+    ropevar = _RopeVariable()
+    parts = set()
+    pending = list(tree) if isinstance(tree, list) else [tree]
+    while pending:
+        node = pending.pop()
+        if isinstance(node, ast.Name) and ropevar.is_var(node.id):
+            continue
+        for _field, value in ast.iter_fields(node):
+            for child in value if isinstance(value, list) else (value,):
+                if isinstance(child, ast.AST):
+                    pending.append(child)
+                elif child is not None:
+                    parts.add((type(child), child))
+    return parts
+
+
 class _ASTMatcher:
-    def __init__(self, body, pattern, does_match):
+    def __init__(self, body, pattern, does_match, region=None):
         """Searches the given pattern in the body AST.
 
         body is an AST node and pattern can be either an AST node or
-        a list of ASTs nodes
+        a list of ASTs nodes.  Subtrees that lie wholly outside the source
+        region are not searched.
         """
         self.body = body
+        self.region = region
         self.pattern = pattern
         self.matches = None
         self.ropevar = _RopeVariable()
@@ -154,16 +190,41 @@ class _ASTMatcher:
     def find_matches(self):
         if self.matches is None:
             self.matches = []
-            # _check_nodes always returns None, so
-            # call_for_nodes traverses self.body's entire tree.
+            # call_for_nodes traverses self.body's entire tree, except the
+            # inside of f-strings, which _check_node walks itself.
             ast.call_for_nodes(self.body, self._check_node)
         return self.matches
 
     def _check_node(self, node):
+        if self._is_outside_region(node):
+            return True
         if isinstance(self.pattern, list):
             self._check_statements(node)
         else:
             self._check_expression(node)
+        if isinstance(node, ast.JoinedStr):
+            self._check_replacement_fields(node)
+            return True
+        return False
+
+    def _is_outside_region(self, node):
+        # A node's region encloses those of its descendants, so no match in
+        # the searched region can be found below a node outside of it.
+        if self.region is None or not hasattr(node, "region"):
+            return False
+        start, end = self.region
+        node_start, node_end = node.region
+        return node_end < start or end < node_start
+
+    def _check_replacement_fields(self, node):
+        # The literal pieces and format specs of an f-string are fragments of
+        # its source, not expressions: patchedast gives them no region.  Only
+        # the expressions in the replacement fields can match.
+        for value in node.values:
+            if isinstance(value, ast.FormattedValue):
+                ast.call_for_nodes(value.value, self._check_node)
+                if value.format_spec is not None:
+                    self._check_replacement_fields(value.format_spec)
 
     def _check_expression(self, node):
         mapping = {}
@@ -184,9 +245,25 @@ class _ASTMatcher:
                     self.matches.append(StatementMatch(current_stmts, mapping))
 
     def _match_nodes(self, expected, node, mapping):
+        wildcards = []
+        return self._match_structure(
+            expected, node, wildcards
+        ) and self._match_wildcards(wildcards, mapping)
+
+    def _match_wildcards(self, wildcards, mapping):
+        # A wildcard check may infer types.  It runs only once the whole
+        # shape has matched, in source order, so a later structural mismatch
+        # never pays for an earlier wildcard.
+        return all(
+            self._match_wildcard(expected, node, mapping)
+            for expected, node in wildcards
+        )
+
+    def _match_structure(self, expected, node, wildcards):
         if isinstance(expected, ast.Name):
             if self.ropevar.is_var(expected.id):
-                return self._match_wildcard(expected, node, mapping)
+                wildcards.append((expected, node))
+                return True
         if not isinstance(expected, ast.AST):
             return expected == node
         if expected.__class__ != node.__class__:
@@ -198,13 +275,13 @@ class _ASTMatcher:
             return False
         for child1, child2 in zip(children1, children2):
             if isinstance(child1, ast.AST):
-                if not self._match_nodes(child1, child2, mapping):
+                if not self._match_structure(child1, child2, wildcards):
                     return False
             elif isinstance(child1, (list, tuple)):
                 if not isinstance(child2, (list, tuple)) or len(child1) != len(child2):
                     return False
                 for c1, c2 in zip(child1, child2):
-                    if not self._match_nodes(c1, c2, mapping):
+                    if not self._match_structure(c1, c2, wildcards):
                         return False
             else:
                 if type(child1) is not type(child2) or child1 != child2:
@@ -222,10 +299,11 @@ class _ASTMatcher:
     def _match_stmts(self, current_stmts, mapping):
         if len(current_stmts) != len(self.pattern):
             return False
+        wildcards = []
         for stmt, expected in zip(current_stmts, self.pattern):
-            if not self._match_nodes(expected, stmt, mapping):
+            if not self._match_structure(expected, stmt, wildcards):
                 return False
-        return True
+        return self._match_wildcards(wildcards, mapping)
 
     def _match_wildcard(self, node1, node2, mapping):
         name = self.ropevar.get_base(node1.id)
@@ -245,9 +323,15 @@ class Match:
     def get_region(self):
         """Returns match region"""
 
-    def get_ast(self, name):
+    def get_ast(self, name: str) -> ast.AST | None:
         """Return the ast node that has matched rope variables"""
         return self.mapping.get(name, None)
+
+    def get_capture_region(self, name):
+        """Return the captured variable's half-open source character range."""
+        if name not in self.mapping:
+            raise ValueError("Match has no captured variable: %s" % name)
+        return patchedast.node_region(self.mapping[name])
 
 
 class ExpressionMatch(Match):
@@ -255,7 +339,7 @@ class ExpressionMatch(Match):
         super().__init__(mapping)
         self.ast = ast
 
-    def get_region(self):
+    def get_region(self) -> tuple[int, int]:
         return self.ast.region
 
 
@@ -264,14 +348,30 @@ class StatementMatch(Match):
         super().__init__(mapping)
         self.ast_list = ast_list
 
-    def get_region(self):
+    def get_region(self) -> tuple[int, int]:
         return self.ast_list[0].region[0], self.ast_list[-1].region[1]
 
 
 class CodeTemplate:
+    _dollar_name_pattern = r"(?P<name>\$\{[^\s\$\}]*\})"
+
     def __init__(self, template):
         self.template = template
         self._find_names()
+
+    @classmethod
+    def _get_pattern(cls):
+        if cls._match_pattern is None:
+            pattern = "|".join(
+                (
+                    codeanalyze.get_comment_pattern(),
+                    codeanalyze.get_string_pattern(),
+                    f"(?P<fstring>{codeanalyze.get_formatted_string_pattern()})",
+                    cls._dollar_name_pattern,
+                )
+            )
+            cls._match_pattern = re.compile(pattern)
+        return cls._match_pattern
 
     def _find_names(self):
         self.names = {}
@@ -282,6 +382,29 @@ class CodeTemplate:
                 if name not in self.names:
                     self.names[name] = []
                 self.names[name].append((start, end))
+
+            elif "fstring" in match.groupdict() and match.group("fstring") is not None:
+                self._fstring_case(match)
+
+    def _fstring_case(self, fstring_match: re.Match):
+        """Needed because CodeTemplate._match_pattern short circuits
+        as soon as it sees a '#', even if that '#' is inside a f-string
+        that has a ${variable}."""
+
+        string_start, string_end = fstring_match.span("fstring")
+
+        for match in re.finditer(self._dollar_name_pattern, self.template):
+            if match.start("name") < string_start:
+                continue
+
+            if match.end("name") > string_end:
+                break
+
+            start, end = match.span("name")
+            name = self.template[start + 2 : end - 1]
+            if name not in self.names:
+                self.names[name] = []
+            self.names[name].append((start, end))
 
     def get_names(self):
         return self.names.keys()
@@ -297,19 +420,6 @@ class CodeTemplate:
         return result
 
     _match_pattern = None
-
-    @classmethod
-    def _get_pattern(cls):
-        if cls._match_pattern is None:
-            pattern = (
-                codeanalyze.get_comment_pattern()
-                + "|"
-                + codeanalyze.get_string_pattern()
-                + "|"
-                + r"(?P<name>\$\{[^\s\$\}]*\})"
-            )
-            cls._match_pattern = re.compile(pattern)
-        return cls._match_pattern
 
 
 class _RopeVariable:

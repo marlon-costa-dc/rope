@@ -1,5 +1,5 @@
 from rope.base import evaluate, exceptions, pynames, worder
-from rope.refactor.rename import Rename
+from rope.refactor.rename import Rename, _is_local
 
 
 class LocalToField:
@@ -35,7 +35,16 @@ class LocalToField:
             raise exceptions.RefactoringError("The field %s already exists" % name)
 
     def _get_field_name(self, pyfunction, name):
-        self_name = pyfunction.get_param_names()[0]
+        if pyfunction.get_kind() == "staticmethod":
+            raise exceptions.RefactoringError(
+                "Cannot convert a local variable to a field without a method receiver."
+            )
+        positional = pyfunction.get_positional_param_names()
+        if not positional:
+            raise exceptions.RefactoringError(
+                "Cannot convert a local variable to a field without a method receiver."
+            )
+        self_name = positional[0]
         new_name = self_name + "." + name
         return new_name
 
@@ -45,6 +54,8 @@ class LocalToField:
         parent = holding_scope.parent
         return (
             isinstance(pyname, pynames.AssignedName)
+            # A global declaration shares the variable with the whole module.
+            and _is_local(pyname)
             and pyname in holding_scope.get_names().values()
             and holding_scope.get_kind() == "Function"
             and parent is not None
