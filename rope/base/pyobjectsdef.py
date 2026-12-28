@@ -1270,6 +1270,7 @@ class _ScopeVisitor(_ExpressionVisitor):
         self.external_names = {}
         self.names = {}
         self.defineds = []
+        self.orelse_tests = []
 
     def get_module(self):
         if self.owner_object is not None:
@@ -1387,6 +1388,15 @@ class _ScopeVisitor(_ExpressionVisitor):
     def _AsyncFor(self, node):
         return self._For(node)
 
+    def _If(self, node):
+        self.visit(node.test)
+        for child in node.body:
+            self.visit(child)
+        self.orelse_tests.append(node.test)
+        for child in node.orelse:
+            self.visit(child)
+        self.orelse_tests.pop()
+
     def _assigned(self, name, assignment):
         if name in self.external_names:
             self._assign_external(name, assignment)
@@ -1404,6 +1414,7 @@ class _ScopeVisitor(_ExpressionVisitor):
             pyname = replacement
         if isinstance(pyname, pynamesdef.AssignedName):
             if assignment is not None:
+                assignment.orelse_tests = tuple(self.orelse_tests)
                 pyname.assignments.append(assignment)
                 if pyname.pre_assignment_binding is not None and self._always_assigns(
                     self.owner_object.get_ast().body, assignment.ast_node
