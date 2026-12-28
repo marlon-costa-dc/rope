@@ -56,7 +56,14 @@ class AssignmentValue:
     """An assigned expression"""
 
     def __init__(
-        self, ast_node, levels=None, evaluation="", assign_type=False, type_hint=None
+        self,
+        ast_node,
+        levels=None,
+        evaluation="",
+        assign_type=False,
+        type_hint=None,
+        *,
+        branch_context=None,
     ):
         """The `level` is `None` for simple assignments and is
         a list of numbers for tuple assignments for example in::
@@ -78,10 +85,23 @@ class AssignmentValue:
         self.evaluation = evaluation
         self.assign_type = assign_type
         self.type_hint = type_hint
-        self.orelse_tests = ()
+        self.branch_context = branch_context
 
     def get_lineno(self):
         return self.ast_node.lineno
+
+
+class BindingValue(AssignmentValue):
+    """A value that an import, a class or a function gives to an assigned name
+
+    The statement writes a name that another scope owns, through a ``global``
+    or ``nonlocal`` declaration.  `pyname` is what the statement alone binds.
+
+    """
+
+    def __init__(self, ast_node, pyname):
+        super().__init__(ast_node)
+        self.pyname = pyname
 
 
 class EvaluatedName(PyName):
