@@ -326,6 +326,7 @@ instead, see changelog.d/README.md.
 - #826, #940 Keep star imports in other modules when inlining a function or method (@chinghar)
 - #948, #949 Don't treat string prefixes such as the `f` in `f"..."` as occurrences when renaming a variable named `f`, `b`, `u`, `rf`, etc. (@aliassar)
 - #962 Inherit class attributes and type hints along the C3 method resolution order, add `get_mro()` and `get_consistent_mro()` to classes (@marlon-costa-dc)
+- #963 Take the body of `if typing.TYPE_CHECKING:` over its `else` branch when inferring assigned names (@marlon-costa-dc)
 
 # Release 1.15.2+dc.6
 
