@@ -383,6 +383,110 @@ class PyCoreTest(unittest.TestCase):
         derived = mod["Derived"].get_object()
         self.assertTrue("f" in derived)
 
+    def test_get_mro_matches_python(self):
+        hierarchy = [
+            ("O", []),
+            ("A", ["O"]),
+            ("B", ["O"]),
+            ("C", ["O"]),
+            ("D", ["O"]),
+            ("E", ["O"]),
+            ("K1", ["A", "B", "C"]),
+            ("K2", ["D", "B", "E"]),
+            ("K3", ["D", "A"]),
+            ("Z", ["K1", "K2", "K3"]),
+        ]
+        code = "".join(
+            "class %s(%s):\n    pass\n" % (name, ", ".join(bases))
+            for name, bases in hierarchy
+        )
+        mod = libutils.get_string_module(self.project, code)
+        classes = {}
+        for name, bases in hierarchy:
+            classes[name] = type(name, tuple(classes[base] for base in bases), {})
+        for name, _ in hierarchy:
+            expected = [
+                cls.__name__ for cls in classes[name].__mro__ if cls is not object
+            ]
+            mro = mod[name].get_object().get_mro()
+            self.assertEqual(expected, [cls.get_name() for cls in mro])
+
+    def test_inheriting_attributes_along_the_mro(self):
+        code = dedent("""\
+            class A(object):
+                def method(self):
+                    pass
+            class B(A):
+                pass
+            class C(A):
+                def method(self):
+                    pass
+            class D(B, C):
+                pass
+        """)
+        mod = libutils.get_string_module(self.project, code)
+        c_class = mod["C"].get_object()
+        d_class = mod["D"].get_object()
+        self.assertEqual(
+            ["D", "B", "C", "A", "object"],
+            [cls.get_name() for cls in d_class.get_mro()],
+        )
+        self.assertEqual(c_class["method"].get_object(), d_class["method"].get_object())
+
+    def _type_checking_module(self, guard_import, guard):
+        code = guard_import + "\n" + dedent(f"""\
+            class Checked:
+                pass
+            class Runtime:
+                pass
+            if {guard}:
+                Alias = Checked
+            else:
+                Alias = Runtime
+            class Facade:
+                if {guard}:
+                    Only = Checked
+            class Derived(Alias):
+                pass
+        """)
+        return libutils.get_string_module(self.project, code)
+
+    def test_type_checking_body_is_taken_by_static_inference(self):
+        guards = (
+            ("from typing import TYPE_CHECKING", "TYPE_CHECKING"),
+            ("import typing", "typing.TYPE_CHECKING"),
+            ("import typing as t", "t.TYPE_CHECKING"),
+            ("import typing\nTC = typing.TYPE_CHECKING", "TC"),
+        )
+        for guard_import, guard in guards:
+            with self.subTest(guard=guard):
+                mod = self._type_checking_module(guard_import, guard)
+                checked = mod["Checked"].get_object()
+                self.assertEqual(checked, mod["Alias"].get_object())
+                facade = mod["Facade"].get_object()
+                self.assertEqual(checked, facade["Only"].get_object())
+                derived = mod["Derived"].get_object()
+                self.assertEqual([checked], derived.get_superclasses())
+
+    def test_other_branch_tests_stay_undecided(self):
+        guards = (
+            ("from typing import TYPE_CHECKING", "not TYPE_CHECKING"),
+            ("import typing\nTC = typing.TYPE_CHECKING\nTC = False", "TC"),
+            ("TYPE_CHECKING = False", "TYPE_CHECKING"),
+        )
+        for guard_import, guard in guards:
+            with self.subTest(guard=guard):
+                mod = self._type_checking_module(guard_import, guard)
+                runtime = mod["Runtime"].get_object()
+                self.assertEqual(runtime, mod["Alias"].get_object())
+
+    def test_type_checking_of_a_project_typing_module_is_taken(self):
+        testutils.create_module(self.project, "typing").write("TYPE_CHECKING = False\n")
+        mod = self._type_checking_module(
+            "from typing import TYPE_CHECKING", "TYPE_CHECKING"
+        )
+        self.assertEqual(mod["Checked"].get_object(), mod["Alias"].get_object())
+
     def _assert_mro_matches_python(self, code, names):
         namespace = {}
         exec(code, namespace)
@@ -1937,6 +2041,25 @@ class PyCoreTest(unittest.TestCase):
         self.project = Project(self.project.address, source_folders=["first", "second"])
         self.assertEqual(package, self.project.find_module("sample"))
         self.assertIsNone(self.project.find_module("sample.child"))
+
+    def test_find_module_skips_python_path_files(self):
+        external = tempfile.TemporaryDirectory()
+        self.addCleanup(external.cleanup)
+        # Rope reports real paths; temporary directories may sit behind a
+        # symlink (macOS /var) or a short name (Windows RUNNER~1).
+        root = os.path.realpath(external.name)
+        archive = os.path.join(root, "archive.zip")
+        libs = os.path.join(root, "libs")
+        os.mkdir(libs)
+        open(archive, "w").close()
+        with open(os.path.join(libs, "sample.py"), "w") as sample:
+            sample.write("")
+        self.project.close()
+        self.project = Project(self.project.address, python_path=[archive, libs])
+        self.assertEqual(
+            os.path.join(libs, "sample.py"),
+            self.project.find_module("sample").real_path,
+        )
 
     def test_find_nested_module_searches_namespace_portions(self):
         first = self.project.root.create_folder("first")
