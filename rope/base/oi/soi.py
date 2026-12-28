@@ -112,7 +112,7 @@ def infer_assigned_object(pyname, *, branch_context=(), read_node=None):
             return pyobjects.get_unknown()
         if pyname.initial_binding is not None:
             return pyname.initial_binding.get_object()
-        return
+        return _earlier_value(pyname)
     result, ambiguous = _infer_assignment_path(
         pyname,
         limit - 1,
@@ -140,7 +140,20 @@ def infer_assigned_object(pyname, *, branch_context=(), read_node=None):
     hinting_result = hint_assignment(pyname)
     if hinting_result is not None:
         return hint_instance(hinting_result)
-    return result
+    return result if result is not None else _earlier_value(pyname)
+
+
+def _earlier_value(pyname):
+    """Return what an import or a definition gave to `pyname`, or None
+
+    The first assignment replaces the binding. As with an earlier assignment,
+    its value still counts when no later one is known, for instance in
+    ``try: import a`` / ``except ImportError: a = None``. An assignment outside
+    any block always runs, so nothing of the binding is left after it.
+    """
+    if pyname.pre_assignment_binding is None or pyname.is_binding_replaced:
+        return None
+    return pyname.pre_assignment_binding.get_object()
 
 
 def _infer_assignment_path(pyname, index, context, recursive, read_point=None):
@@ -170,6 +183,8 @@ def _infer_assignment_path(pyname, index, context, recursive, read_point=None):
                 selected = context.get(branch)
                 if selected is None and _is_type_checking(branch.test, pyname.module):
                     selected = True
+                if selected is None:
+                    selected = evaluate.version_guard(pyname.module, branch)
             if selected is not None and selected != arm:
                 break
             if selected is None:
@@ -290,11 +305,16 @@ def _read_binding(node, pymodule):
 
     The binding comes with the name it is bound to in its own namespace.
     """
+    index = pymodule._get_source_binding_index()
     if isinstance(node, ast.Name):
-        context = pymodule._get_source_binding_index().context_for_node(node)
+        context = index.context_for_node(node)
         if context is not None:
-            return context.environment.lookup(node.id), node.id
-    if isinstance(node, ast.Attribute):
+            binding = context.environment.lookup(node.id)
+            if isinstance(binding, (pynames.ImportedName, pynames.ImportedModule)):
+                if not index.is_stable_import(node, binding):
+                    return None, None
+            return binding, node.id
+    if isinstance(node, ast.Attribute) and not index.attribute_writes(node.attr):
         owner, _ = _read_binding(node.value, pymodule)
         if isinstance(owner, pynames.ImportedModule):
             return owner.get_object().get_attributes().get(node.attr), node.attr
@@ -302,6 +322,10 @@ def _read_binding(node, pymodule):
 
 
 def _assignment_branch_context(assignment, pymodule):
+    if isinstance(assignment, pynames.BindingValue):
+        # As in the scope that owns the name, an import or a definition binds
+        # it whatever branch holds the statement.
+        return ()
     node = assignment.type_hint or assignment.ast_node
     context = pymodule._get_source_binding_index().context_for_node(node)
     if context is not None:
@@ -395,6 +419,8 @@ def _declared_alias_value(assignment, pymodule):
 
 @_ignore_inferred
 def _infer_assignment(assignment, pymodule, *, branch_context=(), source_epoch=False):
+    if isinstance(assignment, pynames.BindingValue):
+        return assignment.pyname.get_object()
     assignment = _declared_alias_value(assignment, pymodule)
     assign_node = assignment.type_hint or assignment.ast_node
     if isinstance(assign_node, ast.pattern):

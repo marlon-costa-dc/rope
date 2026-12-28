@@ -1,3 +1,5 @@
+import functools
+
 import rope.base.builtins
 import rope.base.codeanalyze
 import rope.base.evaluate
@@ -10,6 +12,7 @@ from rope.base import (
     exceptions,
     fscommands,
     nameanalyze,
+    pynames,
     pynamesdef,
     pyobjects,
     utils,
@@ -64,7 +67,7 @@ def _base_binding_at_position(pyname, base_node):
     prior = getattr(pyname, "pre_assignment_binding", None)
     if prior is None:
         return pyname
-    for assignment in getattr(pyname, "assignments", ()) or ():
+    for assignment in pyname.assignments:
         node = getattr(assignment, "type_hint", None) or assignment.ast_node
         if (node.lineno, node.col_offset) <= (base_node.lineno, base_node.col_offset):
             return pyname
@@ -617,9 +620,13 @@ class PyModule(pyobjects.PyModule):
                 node = ast.parse("\n")
         self.source_code = source
         self.star_imports = []
+        self._external_writes_recorded = False
+        # Writes to the attributes of this module's functions, not yet applied.
+        self._attribute_writes = []
         self.visitor_class = _GlobalVisitor
         self.coding = fscommands.read_str_coding(self.source_code)
         super().__init__(pycore, node, resource)
+        self._optional_names = self._get_concluded_data()
 
     def _init_source(self, pycore, source_code, resource):
         filename = "string"
@@ -641,17 +648,215 @@ class PyModule(pyobjects.PyModule):
             raise exceptions.ModuleSyntaxError(filename, 1, "%s" % (e.reason))
         return source_code, ast_node
 
+    def _get_structural_attributes(self):
+        attributes = super()._get_structural_attributes()
+        if self._attribute_writes and self.structural_attributes is not None:
+            # A written value may need the scopes of this module, which exist
+            # only from here on. In source order, each value sees the writes
+            # above it and none below.
+            writes, self._attribute_writes = self._attribute_writes, []
+            try:
+                for write in writes:
+                    write()
+            except BaseException:
+                self._attribute_writes = writes
+                raise
+        return attributes
+
     @utils.prevent_recursion(lambda: {})
     def _create_concluded_attributes(self):
-        result = {}
+        declared, optional = self._get_declared_globals()
+        result = dict(declared)
+        optional = set(optional)
         for star_import in self.star_imports:
-            result.update(star_import.get_names())
+            uncertain = star_import.get_optional_names()
+            for name, pyname in star_import.get_names().items():
+                if name not in uncertain:
+                    optional.discard(name)
+                elif name not in result or name in optional:
+                    optional.add(name)
+                else:
+                    # The import does not replace a name that is there for sure
+                    # with one that its module may lack.
+                    continue
+                result[name] = pyname
+        self._optional_names.set(frozenset(optional))
         return result
+
+    def get_optional_names(self):
+        self._get_concluded_attributes()
+        # Nothing is concluded yet while star imports go round in a circle.
+        optional = self._optional_names.get() or frozenset()
+        return optional - self._get_structural_attributes().keys()
+
+    @utils.saveit
+    def _get_declared_globals(self):
+        """Return the names that only ``global`` declarations give this module
+
+        Nothing at module level binds them, but each function that declares
+        one shares it with the rest of the module. The module's own names and
+        star imports take precedence, and so does a builtin, because the
+        declaration alone does not prove that the name is written.
+
+        The second item holds the names that the module may lack once it is
+        imported. A class body runs with the module, unlike a function that no
+        statement of the module calls.
+        """
+        if "global" not in self.source_code:
+            return {}, frozenset()
+        result = {}
+        executed = set()
+        pending = [(self.get_ast(), True)]
+        while pending:
+            node, runs = pending.pop()
+            if isinstance(node, ast.Global):
+                for name in node.names:
+                    if name in rope.base.builtins.builtins:
+                        continue
+                    if name not in result or node.lineno < result[name].lineno:
+                        result[name] = pynamesdef.AssignedName(node.lineno, self)
+                        result[name].binding_scope = self.get_scope()
+                    if runs:
+                        executed.add(name)
+            elif not isinstance(node, ast.expr):
+                runs = runs and not isinstance(
+                    node, (ast.FunctionDef, ast.AsyncFunctionDef)
+                )
+                pending.extend((child, runs) for child in ast.iter_child_nodes(node))
+        certain = executed | self._get_written_globals()
+        return result, frozenset(result.keys() - certain)
+
+    def _get_written_globals(self):
+        """Return the ``global`` names that importing the module always writes.
+
+        Only a call that is a statement of the module, or of a function that
+        such a call runs, counts, and only the direct statements of the
+        function. A literal ``__all__`` promises the names that it lists and
+        hides the others.
+        """
+        body = self.get_ast().body
+        exported = None
+        for node in body:
+            if isinstance(node, ast.Assign) and any(
+                isinstance(target, ast.Name) and target.id == "__all__"
+                for target in node.targets
+            ):
+                exported = None
+                if isinstance(node.value, (ast.List, ast.Tuple)) and all(
+                    isinstance(item, ast.Constant) for item in node.value.elts
+                ):
+                    exported = {item.value for item in node.value.elts}
+        if exported is not None:
+            return exported
+        functions = {}
+        unsure = set()
+        for node in ast.walk(self.get_ast()):
+            if isinstance(node, ast.FunctionDef):
+                if (
+                    node in body
+                    and node.name not in functions
+                    and not node.decorator_list
+                    and not self._yields(node)
+                ):
+                    functions[node.name] = node
+                else:
+                    unsure.add(node.name)
+            elif isinstance(node, (ast.AsyncFunctionDef, ast.ClassDef)):
+                unsure.add(node.name)
+            elif isinstance(node, ast.arg):
+                unsure.add(node.arg)
+            elif isinstance(node, (ast.Import, ast.ImportFrom)):
+                unsure.update(
+                    functions.keys()
+                    & {alias.asname or alias.name for alias in node.names}
+                )
+            elif isinstance(node, ast.Name) and isinstance(
+                node.ctx, (ast.Store, ast.Del)
+            ):
+                if isinstance(node.ctx, ast.Del) or node.id in functions:
+                    unsure.add(node.id)
+        written = set()
+        pending = [body]
+        while pending:
+            shared = set()
+            for node in pending.pop():
+                if not isinstance(node, (ast.FunctionDef, ast.ClassDef)) and any(
+                    isinstance(part, (ast.Return, ast.Raise)) for part in ast.walk(node)
+                ):
+                    break
+                if isinstance(node, ast.Global):
+                    shared.update(node.names)
+                elif isinstance(node, ast.Assign):
+                    written.update(
+                        target.id
+                        for target in node.targets
+                        if isinstance(target, ast.Name) and target.id in shared
+                    )
+                elif isinstance(node, (ast.Import, ast.ImportFrom)):
+                    written.update(
+                        shared.intersection(
+                            alias.asname or alias.name.split(".")[0]
+                            for alias in node.names
+                        )
+                    )
+                elif (
+                    isinstance(node, ast.Expr)
+                    and isinstance(node.value, ast.Call)
+                    and isinstance(node.value.func, ast.Name)
+                    and node.value.func.id not in unsure
+                ):
+                    called = functions.pop(node.value.func.id, None)
+                    if called is not None:
+                        pending.append(called.body)
+        return written - unsure
+
+    @staticmethod
+    def _yields(function):
+        return any(
+            isinstance(node, (ast.Yield, ast.YieldFrom)) for node in ast.walk(function)
+        )
 
     def _create_scope(self):
         return rope.base.pyscopes.GlobalScope(self.pycore, self)
 
+    @utils.saveit
+    def get_occurrence_names(self):
+        """Index candidate names before resolving scopes for an occurrence search.
+
+        This is a superset of accesses. Import aliases retain the provider name,
+        even when the local binding differs. The finder checks identity later.
+        """
+        names = set()
+        for node in ast.walk(self.get_ast()):
+            if isinstance(node, ast.Name):
+                names.add(node.id)
+            elif isinstance(node, ast.Attribute):
+                names.add(node.attr)
+            elif isinstance(node, ast.alias):
+                names.add(node.name)
+        return frozenset(names)
+
+    def record_external_writes(self):
+        """Give each binding the values that nested scopes assign to it
+
+        A ``global`` or ``nonlocal`` declaration lets a scope write the name
+        of another one. Scopes are read on demand, so without this the owner
+        would know only the writes of the scopes that were read.
+        """
+        if self._external_writes_recorded:
+            return
+        self._get_structural_attributes()
+        if self.defineds is None:
+            # The module is still being read: its scopes are not known yet.
+            return
+        self._external_writes_recorded = True
+        if "global" in self.source_code or "nonlocal" in self.source_code:
+            pending = [self.get_scope()]
+            while pending:
+                pending.extend(pending.pop(0).get_scopes())
+
     def get_source_binding_index(self):
+        self.record_external_writes()
         return self._get_source_binding_index()._complete()
 
     @utils.saveit
@@ -659,6 +864,15 @@ class PyModule(pyobjects.PyModule):
         from rope.base.sourcebindings import SourceBindingIndex
 
         return SourceBindingIndex(self, _defer_bodies=True)
+
+    def get_string_sequence(self, name, scope=None, *, class_metadata=False):
+        """Read a direct string-sequence declaration such as ``__all__``.
+
+        Only the parsed module is read; no source binding index is built.
+        """
+        from rope.base.sourcebindings import read_string_sequence
+
+        return read_string_sequence(self, name, scope, class_metadata=class_metadata)
 
     @utils.saveit
     def requires_header_bindings(self):
@@ -747,6 +961,15 @@ class PyPackage(pyobjects.PyPackage):
         if init_dot_py is None:
             return super().get_attribute(name)
         return self.pycore.project.get_pymodule(init_dot_py).get_attribute(name)
+
+    def get_optional_names(self):
+        init_dot_py = self._get_init_dot_py()
+        if init_dot_py is None:
+            return frozenset()
+        init_object = self.pycore.project.get_pymodule(init_dot_py)
+        return (
+            init_object.get_optional_names() - self._get_structural_attributes().keys()
+        )
 
     def _get_child_resources(self):
         result = {}
@@ -864,6 +1087,31 @@ class _ExpressionVisitor(ast.RopeNodeVisitor):
         self.visit(node.value)
 
 
+def _read_names(expression):
+    """Return the names that `expression` reads at once and in lambda bodies
+
+    The third item tells whether it calls something, which may run a lambda.
+    """
+    at_once, in_lambdas = set(), set()
+    calls = False
+    pending = [(expression, at_once, frozenset())]
+    while pending:
+        node, names, parameters = pending.pop()
+        if isinstance(node, ast.Name):
+            if node.id not in parameters:
+                names.add(node.id)
+        elif isinstance(node, ast.Lambda):
+            pending.append((node.args, names, parameters))
+            own = {arg.arg for arg in ast.walk(node.args) if isinstance(arg, ast.arg)}
+            pending.append((node.body, in_lambdas, parameters | own))
+        else:
+            calls = calls or isinstance(node, ast.Call) and names is at_once
+            pending.extend(
+                (child, names, parameters) for child in ast.iter_child_nodes(node)
+            )
+    return at_once, in_lambdas, calls
+
+
 class _AssignVisitor(ast.RopeNodeVisitor):
     def __init__(self, scope_visitor):
         self.scope_visitor = scope_visitor
@@ -916,31 +1164,79 @@ class _AssignVisitor(ast.RopeNodeVisitor):
         ):
             return
         if visitor.depth != 1 or len(self.assigned_targets) != 1:
-            function.assigned_attributes[node.attr] = self._unresolved_attribute(
-                function, node, "conditional or chained assignment"
+            value = functools.partial(
+                self._unresolved_attribute,
+                function,
+                node,
+                "conditional or chained assignment",
             )
+        else:
+            at_once, in_lambdas, calls = _read_names(self.assigned_ast)
+            if isinstance(self.assigned_ast, ast.Lambda):
+                # Its body runs only when something calls the attribute.
+                at_once -= in_lambdas
+                calls = False
+            value = functools.partial(
+                self._written_value,
+                function,
+                node,
+                self.assigned_ast,
+                {name: self._binding(name) for name in at_once},
+                {
+                    name: self._binding(name)
+                    for name in in_lambdas
+                    if calls or name in at_once
+                },
+            )
+
+        def write():
+            function.assigned_attributes[node.attr] = value()
             function.attributes.set(None)
-            return
+
+        visitor.owner_object._attribute_writes.append(write)
+
+    def _binding(self, name):
+        """Return what binds `name` so far, with its number of assignments"""
+        pyname = self.scope_visitor.names.get(name)
+        return pyname, len(getattr(pyname, "assignments", ()))
+
+    def _written_value(self, function, target, assigned_ast, read, uncertain):
+        """Infer the value of an attribute write, once the module is visited
+
+        Both `read` and `uncertain` map names in the value to their
+        `_binding()` at the write. The first are read at the write. The second
+        may also be read later, by a lambda. A name that only a later call of
+        a lambda reads is in neither, and has the last binding of the module.
+        """
+        from rope.base.sourcebindings import SourceValueName
+
+        visitor = self.scope_visitor
+        names = dict(visitor.names)
+        for name, (pyname, _) in read.items():
+            if pyname is None:
+                names.pop(name, None)
+            elif isinstance(pyname, pynamesdef.AssignedName):
+                names[name] = SourceValueName(
+                    pyname, pyname.get_object(read_node=assigned_ast)
+                )
+            else:
+                names[name] = pyname
+        for name, binding in uncertain.items():
+            if binding != self._binding(name):
+                # The name is bound again, so it has no single value.
+                names[name] = pynames.UnboundName()
         builtins_scope = rope.base.pyscopes.Scope(
             visitor.pycore, rope.base.builtins.builtins, None
         )
-        scope = rope.base.pyscopes.TemporaryScope(
-            visitor.pycore, builtins_scope, visitor.names
-        )
+        scope = rope.base.pyscopes.TemporaryScope(visitor.pycore, builtins_scope, names)
         scope.pyobject = visitor.owner_object
-        value = rope.base.evaluate.eval_node(scope, self.assigned_ast)
+        value = rope.base.evaluate.eval_node(scope, assigned_ast)
         if value is None:
-            function.assigned_attributes[node.attr] = self._unresolved_attribute(
-                function, node, "unresolved assignment value"
+            return self._unresolved_attribute(
+                function, target, "unresolved assignment value"
             )
-            function.attributes.set(None)
-            return
-        from rope.base.sourcebindings import SourceValueName
-
-        function.assigned_attributes[node.attr] = SourceValueName(
-            value, value.get_object()
-        )
-        function.attributes.set(None)
+        source = value.source_pyname if isinstance(value, SourceValueName) else value
+        return SourceValueName(source, value.get_object())
 
     @staticmethod
     def _unresolved_attribute(function, target, reason):
@@ -969,6 +1265,9 @@ class _ScopeVisitor(_ExpressionVisitor):
         _ExpressionVisitor.__init__(self, scope_visitor=self)
         self.pycore = pycore
         self.owner_object = owner_object
+        # Names that a global or nonlocal declaration gives to another scope,
+        # with the binding of that scope.
+        self.external_names = {}
         self.names = {}
         self.defineds = []
 
@@ -978,10 +1277,40 @@ class _ScopeVisitor(_ExpressionVisitor):
         else:
             return None
 
+    def _bind(self, name, pyname, node):
+        """Bind `name` in this scope, or in the scope that owns it."""
+        if name in self.external_names:
+            self._assign_external(name, pynamesdef.BindingValue(node, pyname))
+        else:
+            self.names[name] = pyname
+
+    def _assign_external(self, name, assignment):
+        """Record a write in the scope that owns `name`
+
+        The owner keeps the identity of its binding, so that every scope
+        still shares it.
+        """
+        owner = self.external_names[name]
+        if isinstance(owner, pynamesdef.AssignedName) and assignment is not None:
+            owner.assignments.append(assignment)
+            owner.invalidate()
+
+    def _get_earlier_binding(self, name):
+        """Return what `name` is bound to before the statement being visited"""
+        if name not in self.external_names:
+            return self.names.get(name)
+        owner = self.external_names[name]
+        if not isinstance(owner, pynamesdef.AssignedName):
+            return owner
+        # The owner records the statement as one more of its values.
+        earlier = pynamesdef.AssignedName(owner.lineno, owner.module)
+        earlier.assignments.extend(owner.assignments)
+        return earlier
+
     def _ClassDef(self, node):
         pyclass = PyClass(self.pycore, node, self.owner_object)
-        pyclass._base_name_binding = self.names.get(node.name)
-        self.names[node.name] = pynamesdef.DefinedName(pyclass)
+        pyclass._base_name_binding = self._get_earlier_binding(node.name)
+        self._bind(node.name, pynamesdef.DefinedName(pyclass), node)
         self.defineds.append(pyclass)
 
     def _FunctionDef(self, node):
@@ -1001,12 +1330,16 @@ class _ScopeVisitor(_ExpressionVisitor):
 
                     lineno = utils.guess_def_lineno(self.get_module(), node)
 
-                    self.names[node.name] = pynamesdef.EvaluatedName(
-                        _eval, module=self.get_module(), lineno=lineno
+                    self._bind(
+                        node.name,
+                        pynamesdef.EvaluatedName(
+                            _eval, module=self.get_module(), lineno=lineno
+                        ),
+                        node,
                     )
                     break
         else:
-            self.names[node.name] = pynamesdef.DefinedName(pyfunction)
+            self._bind(node.name, pynamesdef.DefinedName(pyfunction), node)
         self.defineds.append(pyfunction)
 
     def _AsyncFunctionDef(self, node):
@@ -1020,7 +1353,7 @@ class _ScopeVisitor(_ExpressionVisitor):
 
     def _TypeAlias(self, node):
         _AssignVisitor(self).visit(node)
-        pyname = self.names[node.name.id]
+        pyname = self.names.get(node.name.id)
         if (
             isinstance(pyname, pynamesdef.AssignedName)
             and pyname.get_definition_location()[1] is None
@@ -1055,6 +1388,9 @@ class _ScopeVisitor(_ExpressionVisitor):
         return self._For(node)
 
     def _assigned(self, name, assignment):
+        if name in self.external_names:
+            self._assign_external(name, assignment)
+            return
         pyname = self.names.get(name, None)
         if pyname is None or not isinstance(pyname, pynamesdef.AssignedName):
             # Python rebinds the name on assignment: an earlier import
@@ -1069,7 +1405,27 @@ class _ScopeVisitor(_ExpressionVisitor):
         if isinstance(pyname, pynamesdef.AssignedName):
             if assignment is not None:
                 pyname.assignments.append(assignment)
+                if pyname.pre_assignment_binding is not None and self._always_assigns(
+                    self.owner_object.get_ast().body, assignment.ast_node
+                ):
+                    pyname.is_binding_replaced = True
             self.names[name] = pyname
+
+    def _always_assigns(self, statements, value):
+        """Tell whether a statement that always runs assigns `value`
+
+        The body of a ``with`` does not count: its context manager may hide an
+        exception that comes before the assignment.
+        """
+        return any(
+            (
+                self._always_assigns(statement.finalbody, value)
+                if isinstance(statement, (ast.Try, ast.TryStar))
+                else isinstance(statement, (ast.Assign, ast.AnnAssign))
+                and statement.value is value
+            )
+            for statement in statements
+        )
 
     def _update_evaluated(
         self, targets, assigned, evaluation="", eval_type=False, type_hint=None
@@ -1114,18 +1470,13 @@ class _ScopeVisitor(_ExpressionVisitor):
         self._excepthandler(node)
 
     def _Import(self, node):
-        for import_pair in node.names:
-            module_name = import_pair.name
-            alias = import_pair.asname
-            first_package = module_name.split(".")[0]
-            if alias is not None:
-                imported = pynamesdef.ImportedModule(self.get_module(), module_name)
-                if not self._is_ignored_import(imported):
-                    self.names[alias] = imported
-            else:
-                imported = pynamesdef.ImportedModule(self.get_module(), first_package)
-                if not self._is_ignored_import(imported):
-                    self.names[first_package] = imported
+        for alias in node.names:
+            name = alias.asname or alias.name.partition(".")[0]
+            imported = pynamesdef.ImportedModule(
+                self.get_module(), alias.name if alias.asname else name
+            )
+            if not self._is_ignored_import(imported):
+                self._bind(name, imported, node)
 
     def _ImportFrom(self, node):
         level = 0
@@ -1142,14 +1493,10 @@ class _ScopeVisitor(_ExpressionVisitor):
             if isinstance(self.owner_object, PyModule):
                 self.owner_object.star_imports.append(StarImport(imported_module))
         else:
-            for imported_name in node.names:
-                imported = imported_name.name
-                alias = imported_name.asname
-                if alias is not None:
-                    imported = alias
-                self.names[imported] = pynamesdef.ImportedName(
-                    imported_module, imported_name.name
-                )
+            for alias in node.names:
+                name = alias.asname or alias.name
+                imported = pynamesdef.ImportedName(imported_module, alias.name)
+                self._bind(name, imported, node)
 
     def _is_ignored_import(self, imported_module):
         if not self.pycore.project.prefs.get("ignore_bad_imports", False):
@@ -1158,15 +1505,32 @@ class _ScopeVisitor(_ExpressionVisitor):
             imported_module.get_object(), rope.base.pyobjects.AbstractModule
         )
 
+    def _Nonlocal(self, node):
+        # The enclosing function already owns these bindings. Let normal
+        # lexical lookup reach it, including across a class scope.
+        for name in node.names:
+            self.external_names[name] = self._find_nonlocal(name)
+
+    def _find_nonlocal(self, name):
+        """Return the binding of `name` in the nearest function that has it"""
+        scope = self.owner_object.parent.get_scope()
+        while scope is not None:
+            if scope.get_kind() == "Function" and name in scope.get_names():
+                return scope[name]
+            scope = scope.parent
+        return None
+
     def _Global(self, node):
         module = self.get_module()
+        if module is self.owner_object:
+            return
         for name in node.names:
-            if module is not None:
-                try:
-                    pyname = module[name]
-                except exceptions.AttributeNotFoundError:
-                    pyname = pynamesdef.AssignedName(node.lineno)
-            self.names[name] = pyname
+            try:
+                self.names[name] = module[name]
+            except exceptions.AttributeNotFoundError:
+                self.names[name] = pynamesdef.AssignedName(node.lineno, module=module)
+            else:
+                self.external_names[name] = self.names[name]
 
 
 class _ComprehensionVisitor(_ScopeVisitor):
@@ -1294,3 +1658,10 @@ class StarImport:
             if not name.startswith("_"):
                 result[name] = pynamesdef.ImportedName(self.imported_module, name)
         return result
+
+    def get_optional_names(self):
+        """Return the names that the imported module may lack"""
+        imported = self.imported_module.get_object()
+        if not isinstance(imported, rope.base.pyobjects.AbstractModule):
+            return frozenset()
+        return imported.get_optional_names()

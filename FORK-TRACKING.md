@@ -13,8 +13,18 @@ Open follow-ups for the `marlon-costa-dc/rope` fork. Update this file whenever a
 - `dc-use` is the fork's default and integration branch. The upstream
   integration branch is `python-rope/rope:master`. The fork publishes no
   `main` or `master` head as of 2026-11-30.
+- The current release is
+  [1.15.2+dc.14](https://github.com/marlon-costa-dc/rope/releases/tag/1.15.2%2Bdc.14),
+  prepared on 2026-12-24. It contains the pull requests merged into `dc-use`
+  since the dc.13 tag, from #97 on, #100 and #110 included (#102 and #104
+  landed through the merge of #103). Rename follows external declarations and
+  modules and the names that another scope writes; restructuring gains wildcard
+  constraints and enforces its deprecated `checks` again; search and rename
+  skip the modules that cannot match; PEP 695 type parameters evaluate; and a
+  closed project is released. `CHANGELOG.md` lists every change that a user can
+  notice.
 - [1.15.2+dc.13](https://github.com/marlon-costa-dc/rope/releases/tag/1.15.2%2Bdc.13)
-  is the latest published release as of 2026-12-11: it versions the benchmark
+  was published on 2026-12-11: it versions the benchmark
   harness in `bench/`, caches the annotation roots of quoted annotation
   references, and follows dc.12, which repaired the module resolution and test
   surface duplicated by the upstream-master merge. The dc11 candidate had
@@ -22,9 +32,32 @@ Open follow-ups for the `marlon-costa-dc/rope` fork. Update this file whenever a
   `7821940d` (fork PR #88; Python 3.14 rename correction in #89).
 - Upstream base: `40f4a841` (python-rope 1.16.0), merged into the fork on
   2026-12-01 (lane `sync/upstream-1.16.0-20261201`), then upstream master at
-  `92917598` on 2026-12-11; the fork version is 1.15.2+dc.13. Rename gate:
-  `rope-bench` `rename_email` and `rename_all` run with `-W error` on the
-  lane venv, zero errors.
+  `3ca750b8` on 2026-12-11 (merge commit `92917598` of the fork). The fork
+  version is 1.15.2+dc.14.
+- Rename gate, run on 2026-12-25 with 1.15.2+dc.14:
+  `python -W error bench/bench_rope.py --corpus stdlib` returned 0, and
+  `rename_email` and `rename_all` reported zero errors. The corpus was the
+  library folder of Python 3.13.18 on the release host: 5,365 files, 540 of the
+  standard library and 4,825 of the packages installed in its `dist-packages`.
+
+## Fork CI execution
+
+<!-- Revision 2026-12-13.1 · Marlon Costa <marlon.costa@datacosmos.com.br> · Datacosmos -->
+
+- PRs and pushes to `dc-use` run `native-contract`, including `make setup`,
+  `make check`, `make docs`, `make build` and `make test`. Black runs through
+  the declared pre-commit hook. The native test suite retains coverage.
+- The cross-platform workflow runs Windows and macOS tests for PR changes
+  to platform-sensitive paths declared in `compatibility.yml`. Packaging,
+  benchmark, filesystem, process and autoimport owners are included.
+  New platform-sensitive owners must be added to that path list.
+- Run **Cross-platform compatibility** manually on the desired branch for
+  the complete Linux, Windows and macOS matrix with signed Codecov upload.
+  These extra jobs do not repeat on integration pushes.
+- The standalone Black workflow is available manually. CodeQL and package
+  publication keep their existing triggers and checks.
+- PR checklist validation reads the event payload without checkout or token
+  permissions. Its existing ignore-task-list markers remain supported.
 
 ## Upstream contributions
 
@@ -52,8 +85,7 @@ Open with the maintainers:
 - [ ] python-rope/rope#907 — Walk positional-only, keyword-only and annotated parameters in patchedast (`pr/signature-tokens`)
 - [ ] python-rope/rope#844 — Fix patchedast aborting on ''' inside a double-quoted f-string (`fix/joinedstr-triple-quote-in-body`)
 
-Planned upstream PRs (behaviour-scoped, cut from `upstream/master`; FLEXT bead
-`flext-2lout`):
+Planned upstream PRs (behaviour-scoped, cut from `upstream/master`):
 
 - [ ] Nested-class `MoveClass` with `destination_offset`, then class-method
   transfer (`MoveMethod.get_class_changes`).
@@ -147,3 +179,32 @@ alone does not prove what a consumer imports.
 
 The historical `datacosmos` branch remains published. Reconcile its consumer
 pins before retiring it.
+
+## Cross-root declaration rename delivery
+
+- [Fork PR #100](https://github.com/marlon-costa-dc/rope/pull/100): a rename
+  that starts at a declaration in a module outside the project (a sibling
+  root on `python_path`) now renames every `from <module> import <name>` in
+  the project. The external-import preservation of `a82cd38` applies only to
+  renames that start at a local usage. Diagnosis path for the next time a
+  multi-root rename leaves consumers unchanged: the finder returns the
+  import occurrence and `same_pyname` is true, but
+  `Rename._get_preserved_imports` keeps the original name.
+- Consumer: FLEXT Infra
+  `test_native_rename_plan_captures_three_roots_before_any_effect[class]`
+  fails on `0.12.0-dev` with dc.13 until the pin moves to 1.15.2+dc.14, the
+  first release with this change.
+
+## PEP 695 type parameter delivery
+
+- A type parameter declared as `class C[T, **P, *Ts]` now evaluates to one
+  runtime type variable per declaration, like `T = TypeVar("T")`. Before, it
+  was unknown, so `class C[T](Protocol[T])` raised `Protocol parameters must
+  be type variables` in every project.
+- A starred subscription is evaluated element by element. The parser wraps
+  `C[*Ts]` in a tuple, and only a bare starred key was handled, so the
+  classic `Protocol[*Ts]` failed too.
+- Consumer: FLEXT Infra
+  `test_protocol_marker_beside_concrete_parts_is_refused` with
+  `parameterized=True` fails until the pin moves to 1.15.2+dc.14, the first
+  release with this change (fork PR #110).

@@ -1,7 +1,8 @@
 import unittest
 from textwrap import dedent
+from unittest.mock import patch
 
-from rope.base import exceptions, libutils
+from rope.base import exceptions, libutils, sourcebindings
 from rope.base.pyobjects import get_base_type
 from rope.refactor import patchedast
 from ropetest import testutils
@@ -138,6 +139,24 @@ class PyCoreScopesTest(unittest.TestCase):
             ("module",),
             module.get_source_binding_index().assignment_string_sequence("names", scope),
         )
+
+    def test_string_sequence_reads_without_a_binding_index(self):
+        module = libutils.get_string_module(
+            self.project,
+            "shared = ('one',)\nshared += ('two',)\nclass Owner:\n    names = shared\n",
+        )
+        scope = module["Owner"].get_object().get_scope()
+        with patch.object(sourcebindings, "SourceBindingIndex") as index:
+            self.assertEqual(("one", "two"), module.get_string_sequence("shared"))
+            self.assertIsNone(module.get_string_sequence("names"))
+            self.assertEqual(
+                ("one", "two"), module.get_string_sequence("names", scope)
+            )
+            self.assertEqual(
+                ("one", "two"),
+                module.get_string_sequence("names", class_metadata=True),
+            )
+        index.assert_not_called()
 
     def test_simple_function_scope(self):
         code = dedent("""\

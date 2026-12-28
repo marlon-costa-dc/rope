@@ -52,6 +52,10 @@ single directly declared class.  Module declarations still take precedence,
 including empty or unsupported values.  This mode does not resolve class scopes
 or superclasses and cannot be combined with an explicit scope.
 
+``PyModule.get_string_sequence(name, scope=None, *, class_metadata=False)`` gives
+the same answer without building the source binding index.  Use it when the
+declaration, such as ``__all__``, is all that you need from a module.
+
 Class headers use the binding that exists before the new class replaces its
 name. In particular, importing ``Foo`` and then declaring ``class Foo(Foo)``
 inherits the imported class; it does not declare a self-inheritance cycle.
@@ -63,8 +67,8 @@ hierarchy or introduce a second method-resolution-order implementation.
 ``get_source_binding_index().class_layout(scope)`` exposes the source layout of
 a class in that same module. Its immutable result contains the declaration,
 header and body regions, the offset immediately after the declaration colon,
-the name region and base-list insertion offset, optional
-parenthesized argument-content region, direct keyword/base/decorator regions,
+the name region and base-list insertion offset, the optional docstring
+statement region, the optional parenthesized argument-content region, direct keyword/base/decorator regions,
 original base bindings, named type-parameter regions,
 and direct annotated
 bindings. Each annotated binding retains its complete statement region, the
@@ -390,6 +394,10 @@ It's good to know that:
   has been passed to them.
 * Out of project modules that are imported from a module inside a
   project are handled but never changed by refactorings.
+* A module built from a string without a resource has no folder that a
+  relative import could start from.  ``Project.get_relative_module()``
+  raises ``rope.base.exceptions.ModuleNotFoundError`` for it, and the
+  names that it imports relatively are unknown objects.
 * Rope makes a rope folder inside projects.  By default the name of this
   folder is ``.ropeproject``, but that can be changed using the
   constructor's ``ropefolder`` parameter. Passing ``None`` prevents rope
@@ -1221,6 +1229,14 @@ operator (see ref:`overview:Restructurings`):
   >>> mod1.remove()
   >>> mod2.remove()
   >>> project.close()
+
+``Restructure`` keeps the ``args`` mapping itself, not a copy of it: a change
+that the caller makes to the mapping applies to the next ``get_changes()``.
+An argument can also name one of the ``wildcards`` passed to the constructor,
+as a ``(name, payload)`` tuple.  A custom wildcard receives that payload
+unchanged; only the default wildcard reads it in its own argument format.
+
+Package initializers are restructured like any other source file.
 
 
 See code documentation and test suites for more information.

@@ -10,11 +10,11 @@ from textwrap import dedent, indent
 
 import pytest
 
-from rope.base import change, evaluate, exceptions, pyobjects
+from rope.base import change, evaluate, exceptions, libutils, pyobjects
 from rope.base.fscommands import FileSystemCommands
 from rope.base.project import NoProject, Project, get_no_project
 from rope.base.sourcebindings import SourceBindingIndex
-from rope.refactor import patchedast, rename, similarfinder
+from rope.refactor import patchedast, rename, restructure, similarfinder, wildcards
 
 
 @pytest.fixture
@@ -440,6 +440,340 @@ def test_conditional_class_type_alias_retains_ambiguous_binding(alias_project):
     assert binding.may_reference(module["Owner"].get_object()["Bag"])
 
 
+@pytest.mark.parametrize(
+    "header",
+    [
+        "if condition:",
+        "for item in (1,):",
+        "while condition:",
+        "with context():",
+        "try:",
+    ],
+)
+@pytest.mark.parametrize(
+    "declaration",
+    [
+        "build = int",
+        "def build(self): ...",
+        "async def build(self): ...",
+        "class build: ...",
+        "import build",
+        "import os as build",
+        "from os import path as build",
+    ],
+)
+def test_conditional_class_binding_makes_a_later_annotation_ambiguous(
+    alias_project, header, declaration
+):
+    source = f"def build(): ...\nclass Owner:\n    {header}\n        {declaration}\n"
+    if header == "try:":
+        source += "    except Exception:\n        pass\n"
+    source += "    def method(self, value: build): ...\n"
+    resource = alias_project.root.create_file("conditional_binding.py")
+    resource.write(source)
+    module = alias_project.get_pymodule(resource)
+
+    binding = evaluate.eval_location(module, source.rindex("build") + 1)
+
+    assert binding.is_refactoring_identity_safe is False
+    assert binding.may_reference(module["build"])
+
+
+_ANNOTATIONS_BEFORE_ANY_CLASS_BINDING = [
+    "if condition:\n    def build(self, value: build): ...\n",
+    "if condition:\n"
+    "    def method(self, value: build): ...\n"
+    "    def build(self): ...\n",
+    "if condition:\n"
+    "    def build(self): ...\n"
+    "else:\n"
+    "    def method(self, value: build): ...\n",
+    "if condition:\n"
+    "    with context():\n"
+    "        def method(self, value: build): ...\n"
+    "        build = 1\n",
+    "for item in ():\n"
+    "    pass\n"
+    "else:\n"
+    "    def build(self, value: build): ...\n",
+]
+
+
+@pytest.mark.parametrize("body", _ANNOTATIONS_BEFORE_ANY_CLASS_BINDING)
+def test_annotation_ignores_bindings_that_cannot_have_run(alias_project, body):
+    source = "def build(): ...\nclass Owner:\n" + indent(body, "    ")
+    resource = alias_project.root.create_file("unreached_binding.py")
+    resource.write(source)
+    module = alias_project.get_pymodule(resource)
+
+    binding = evaluate.eval_location(module, source.index("value: build") + 7)
+
+    assert binding is module["build"]
+
+
+@pytest.mark.parametrize("body", _ANNOTATIONS_BEFORE_ANY_CLASS_BINDING)
+def test_rename_reaches_annotation_before_any_class_binding(alias_project, body):
+    source = "def build(): ...\nclass Owner:\n" + indent(body, "    ")
+    resource = alias_project.root.create_file("renamed_binding.py")
+    resource.write(source)
+
+    renaming = rename.Rename(alias_project, resource, source.index("build"))
+    alias_project.do(renaming.get_changes("make"))
+
+    expected = source.replace("def build():", "def make():")
+    assert resource.read() == expected.replace("value: build", "value: make")
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "with context() as build:\n    def method(self, value: build): ...\n",
+        "if (build := condition):\n    def method(self, value: build): ...\n",
+        "match condition:\n"
+        "    case build:\n"
+        "        def method(self, value: build): ...\n",
+        "for item in (1, 2):\n"
+        "    def method(self, value: build): ...\n"
+        "    def build(self): ...\n",
+        "while condition:\n"
+        "    def method(self, value: build): ...\n"
+        "    build = 1\n",
+        "try:\n"
+        "    build = 1\n"
+        "except Exception:\n"
+        "    def method(self, value: build): ...\n",
+        "try:\n"
+        "    build = 1\n"
+        "    del build\n"
+        "except Exception:\n"
+        "    def method(self, value: build): ...\n",
+        "try:\n"
+        "    build = 1\n"
+        "finally:\n"
+        "    def method(self, value: build): ...\n",
+        "try:\n"
+        "    pass\n"
+        "except* ValueError:\n"
+        "    build = 1\n"
+        "except* TypeError:\n"
+        "    def method(self, value: build): ...\n",
+        "build = int\n"
+        "try:\n"
+        "    pass\n"
+        "except* ValueError as build:\n"
+        "    pass\n"
+        "except* TypeError:\n"
+        "    def method(self, value: build): ...\n",
+        "del build, other[(build := 0)]\ndef method(self, value: build): ...\n",
+        "if condition:\n"
+        "    try:\n"
+        "        build = 1\n"
+        "    except Exception:\n"
+        "        if condition:\n"
+        "            def method(self, value: build): ...\n",
+        "try:\n"
+        "    (build := 1).attribute = 2\n"
+        "except Exception:\n"
+        "    pass\n"
+        "else:\n"
+        "    def method(self, value: build): ...\n",
+        *(
+            f"if condition:\n{indent(statements, '    ')}"
+            "    def method(self, value: build): ...\n"
+            for statements in (
+                "other = (build := 1)\n",
+                "other: int = (build := 1)\n",
+                "other += (build := 1)\n",
+                "class Other((build := object)): ...\n",
+                "@(build := identity)\nclass Other: ...\n",
+                "del other[(build := 0)]\n",
+            )
+        ),
+        "other = (build := 1)\ndef method(self, value: build): ...\n",
+    ],
+)
+def test_annotation_sees_bindings_that_may_have_run(alias_project, body):
+    source = "def build(): ...\nclass Owner:\n" + indent(body, "    ")
+    resource = alias_project.root.create_file("reached_binding.py")
+    resource.write(source)
+    module = alias_project.get_pymodule(resource)
+
+    binding = evaluate.eval_location(module, source.index("value: build") + 7)
+
+    assert binding is not module["build"]
+    assert binding.is_refactoring_identity_safe is False
+    renaming = rename.Rename(alias_project, resource, source.index("build"))
+    with pytest.raises(exceptions.RefactoringError):
+        renaming.get_changes("make")
+    assert resource.read() == source
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "build = int\nif condition:\n    def build(self, value: build): ...\n",
+        "build = int\ndel build.attribute\ndef method(self, value: build): ...\n",
+        "build = int\nother = (build := str)\ndef method(self, value: build): ...\n",
+        "build = int\nif other:\n    build = str\n"
+        "def method(self, value: build): ...\n",
+        "if condition:\n"
+        "    def build(self): ...\n"
+        "    def method(self, value: build): ...\n",
+        "try:\n"
+        "    build = 1\n"
+        "except Exception:\n"
+        "    pass\n"
+        "else:\n"
+        "    def method(self, value: build): ...\n",
+        "if condition:\n"
+        "    build = Other()\n"
+        "    del build.attribute\n"
+        "    def method(self, value: build): ...\n",
+        "if condition:\n"
+        "    build = [1]\n"
+        "    del build[0]\n"
+        "    def method(self, value: build): ...\n",
+        "if condition:\n    build = int\nelse:\n    build = str\n"
+        "def method(self, value: build): ...\n",
+        "try:\n    import build\nexcept ImportError:\n    build = None\n"
+        "def method(self, value: build): ...\n",
+    ],
+)
+def test_rename_keeps_annotation_of_a_binding_that_always_ran(alias_project, body):
+    source = "def build(): ...\nclass Owner:\n" + indent(body, "    ")
+    resource = alias_project.root.create_file("certain_binding.py")
+    resource.write(source)
+
+    renaming = rename.Rename(alias_project, resource, source.index("build"))
+    alias_project.do(renaming.get_changes("make"))
+
+    assert resource.read() == source.replace("def build():", "def make():", 1)
+
+
+_READS_BEFORE_ANY_CLASS_BINDING = [
+    "other: build = 1\nbuild = 1\n",
+    "other: build\ndef build(self): ...\n",
+    "build = build\n",
+    "build = [\n    build,\n]\n",
+    "other = build.name\nbuild = 1\n",
+    "other = [build for _ in build()]\nbuild = 1\n",
+    "class Inner(build): ...\nbuild = 1\n",
+    "class Inner(\n    build,\n): ...\nbuild = 1\n",
+    "@build\ndef build(self): ...\n",
+    "@wrap(build)\ndef build(self): ...\n",
+    "def method(self, value=(build, 1)): ...\nbuild = 1\n",
+    "if build:\n    build = 1\n",
+    "for build in build(): ...\n",
+    "with build() as build: ...\n",
+    "match build:\n    case build: ...\n",
+    "if condition:\n    other = build\nelse:\n    build = 1\n",
+]
+
+
+@pytest.mark.parametrize("body", _READS_BEFORE_ANY_CLASS_BINDING)
+def test_class_body_reads_the_module_before_it_binds_the_name(alias_project, body):
+    source = "class build: ...\nclass Owner:\n" + indent(body, "    ")
+    resource = alias_project.root.create_file("class_read.py")
+    resource.write(source)
+
+    renaming = rename.Rename(alias_project, resource, source.index("build"))
+    alias_project.do(renaming.get_changes("make"))
+    renamed = resource.read()
+
+    module = alias_project.get_pymodule(resource)
+    read = {
+        node.id
+        for statement in module.get_ast().body[1].body
+        for node in ast.walk(statement)
+        if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load)
+    }
+    assert "make" in read
+    assert "build" not in read
+    assert renamed.count("build") == 1
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "build = 1\nother = build\n",
+        "build = 1; other = build\n",
+        "build = 1\nbuild = build\n",
+        "if condition:\n    build = 1\n    other = build\n",
+        "if condition:\n    build = 1\nelse:\n    build = 2\nother = build\n",
+        "try:\n    import build\nexcept ImportError:\n    build = None\nother = build\n",
+        "if condition:\n    build = 1\nelse:\n    raise Error\nother = build\n",
+    ],
+)
+def test_class_body_reads_a_name_that_it_bound(alias_project, body):
+    source = "def build(): ...\nclass Owner:\n" + indent(body, "    ")
+    resource = alias_project.root.create_file("class_bound.py")
+    resource.write(source)
+
+    renaming = rename.Rename(alias_project, resource, source.index("build"))
+    alias_project.do(renaming.get_changes("make"))
+
+    assert resource.read() == source.replace("def build():", "def make():")
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "if condition:\n    build = 1\nother = build\n",
+        "while condition:\n    other = build\n    build = 1\n",
+        "build = 1\nif condition:\n    del build\nother = build\n",
+        "try:\n    build = 1\nexcept Error as build:\n    pass\nother = build\n",
+    ],
+)
+def test_class_body_read_that_may_reach_the_module_stops_a_rename(alias_project, body):
+    source = "def build(): ...\nclass Owner:\n" + indent(body, "    ")
+    resource = alias_project.root.create_file("class_ambiguous.py")
+    resource.write(source)
+
+    renaming = rename.Rename(alias_project, resource, source.index("build"))
+    with pytest.raises(exceptions.RefactoringError):
+        renaming.get_changes("make")
+
+
+def test_conditional_class_binding_is_certain_when_nothing_else_has_the_name(
+    alias_project,
+):
+    source = "class Owner:\n    if condition:\n        build = 1\n    other = build\n"
+    resource = alias_project.root.create_file("only_binding.py")
+    resource.write(source)
+
+    renaming = rename.Rename(alias_project, resource, source.index("build"))
+    alias_project.do(renaming.get_changes("make"))
+
+    assert resource.read() == source.replace("build", "make")
+
+
+@pytest.mark.parametrize(
+    "statement",
+    [
+        "def other(self): build = 1",
+        "values = [build for build in ()]",
+        "other = lambda build: build",
+    ],
+)
+def test_nested_scope_binding_keeps_a_later_annotation_unambiguous(
+    alias_project, statement
+):
+    source = f"""\
+def build(): ...
+class Owner:
+    if condition:
+        {statement}
+    def method(self, value: build): ...
+"""
+    resource = alias_project.root.create_file("nested_binding.py")
+    resource.write(source)
+    module = alias_project.get_pymodule(resource)
+
+    binding = evaluate.eval_location(module, source.rindex("build") + 1)
+
+    assert binding is module["build"]
+
+
 def test_default_project_initialization_has_no_warnings(tmp_path, recwarn):
     project = Project(str(tmp_path))
     try:
@@ -713,3 +1047,135 @@ def test_native_relative_namespace_and_stub_resources_use_captured_inputs(tmp_pa
         assert not external.exists()
     finally:
         project.close()
+
+
+@pytest.mark.parametrize("level", [1, 2])
+@pytest.mark.parametrize("name", ["", "owner"])
+def test_relative_module_without_a_folder_is_not_found(alias_project, name, level):
+    alias_project.root.create_file("owner.py").write("class Owner:\n    pass\n")
+    with pytest.raises(exceptions.ModuleNotFoundError):
+        alias_project.get_relative_module(name, None, level)
+
+
+def test_relative_import_in_a_module_without_a_resource_is_unknown(alias_project):
+    alias_project.root.create_file("owner.py").write("class Owner:\n    pass\n")
+    module = libutils.get_string_module(alias_project, "from .owner import Owner\n")
+    assert module["Owner"].get_object() is pyobjects.get_unknown()
+
+
+def test_relative_star_import_in_a_module_without_a_resource_adds_no_names(
+    alias_project,
+):
+    alias_project.root.create_file("owner.py").write("class Owner:\n    pass\n")
+    module = libutils.get_string_module(
+        alias_project, "from .owner import *\nvalue = 1\n"
+    )
+    assert set(module.get_attributes()) == {"value"}
+
+
+def test_restructure_preserves_custom_wildcard_payloads(alias_project):
+    default = wildcards.DefaultWildcard(alias_project)
+
+    class Alternatives:
+        def matches(self, suspect, arguments):
+            return any(default.matches(suspect, argument) for argument in arguments)
+
+    declarations = dedent("""\
+        def first():
+            pass
+        def second():
+            pass
+        def third():
+            pass
+    """)
+    resource = alias_project.root.create_file("consumer.py")
+    resource.write(declarations + "first()\nsecond()\nthird()\n")
+    refactoring = restructure.Restructure(
+        alias_project,
+        "${call}()",
+        "renamed()",
+        args={
+            "call": (
+                "alternatives",
+                ("name=consumer.first", "name=consumer.second"),
+            )
+        },
+        wildcards={"default": default, "alternatives": Alternatives()},
+    )
+    alias_project.do(refactoring.get_changes(resources=[resource]))
+    assert resource.read() == declarations + "renamed()\nrenamed()\nthird()\n"
+
+
+def test_restructure_shares_the_argument_mapping_with_its_caller(alias_project):
+    resource = alias_project.root.create_file("consumer.py")
+    resource.write("first = 1\nsecond = 2\nprint(first)\nprint(second)\n")
+    arguments = {"name": "name=consumer.first"}
+    refactoring = restructure.Restructure(
+        alias_project, "print(${name})", "${name}", args=arguments
+    )
+    arguments["name"] = "name=consumer.second"
+    alias_project.do(refactoring.get_changes(resources=[resource]))
+    assert resource.read() == "first = 1\nsecond = 2\nprint(first)\nsecond\n"
+
+
+def test_restructure_transforms_a_package_initializer_as_a_source_file(alias_project):
+    package = alias_project.root.create_folder("package")
+    initializer = package.create_file("__init__.py")
+    initializer.write("value = 1 + 1\n")
+    refactoring = restructure.Restructure(alias_project, "1 + 1", "2")
+    alias_project.do(refactoring.get_changes(resources=[initializer]))
+    assert initializer.read() == "value = 2\n"
+
+
+def test_source_module_created_after_stdlib_lookup_takes_precedence(tmp_path):
+    with closing(
+        Project(
+            str(tmp_path),
+            ropefolder=None,
+            source_folders=[""],
+            extension_modules=["builtins"],
+            import_dynload_stdmods=True,
+            save_objectdb=False,
+            save_history=False,
+        )
+    ) as project:
+        project.get_module("collections.abc")["Mapping"].get_object()
+        package = project.root.create_folder("collections")
+        package.create_file("__init__.py")
+        source = package.create_file("abc.py")
+        source.write("class OwnedSource:\n    pass\n")
+        resolved = project.get_module("collections.abc")
+        assert resolved.get_resource() == source
+        assert resolved["OwnedSource"].get_object().get_name() == "OwnedSource"
+
+
+def test_explicit_folder_source_precedes_loaded_stdlib_alias(tmp_path):
+    root = tmp_path / "project"
+    root.mkdir()
+    external = tmp_path / "external"
+    package = external / "collections"
+    package.mkdir(parents=True)
+    (package / "__init__.py").write_text("", encoding="utf-8")
+    source = package / "abc.py"
+    source.write_text("class OwnedSource:\n    pass\n", encoding="utf-8")
+    captured = CapturedFileSystem((str(root), str(external)))
+    outside = NoProject(fscommands=captured)
+    with closing(
+        Project(
+            str(root),
+            fscommands=captured,
+            external_project=outside,
+            ropefolder=None,
+            source_folders=[""],
+            extension_modules=["builtins"],
+            import_dynload_stdmods=True,
+            save_objectdb=False,
+            save_history=False,
+        )
+    ) as project:
+        folder = outside.get_resource(str(external))
+        found = project.find_module("collections.abc", folder)
+        assert found.real_path == str(source)
+        resolved = project.get_module("collections.abc", folder)
+        assert resolved.get_resource().real_path == str(source)
+        assert resolved["OwnedSource"].get_object().get_name() == "OwnedSource"

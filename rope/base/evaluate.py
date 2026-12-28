@@ -81,6 +81,11 @@ def _header_version_guard(module, names, node):
         for statement in node.body + node.orelse
     ):
         return None
+    return version_guard(module, node, names=names)
+
+
+def version_guard(module, node, *, names=None):
+    """Resolve a version branch from the header or the indexed lexical scope."""
     test = node.test
     if not (
         isinstance(test, ast.Compare)
@@ -91,13 +96,25 @@ def _header_version_guard(module, names, node):
         and isinstance(test.comparators[0], ast.Tuple)
     ):
         return None
-    binding = names.get(test.left.value.id)
+    name = test.left.value.id
+    if names is None:
+        index = module._get_source_binding_index()
+        context = index.context_for_node(test)
+        if context is None or index.attribute_writes("version_info"):
+            return None
+        binding = context.environment.lookup(name)
+        if not isinstance(binding, rope.base.pynames.ImportedModule):
+            return None
+        if not index.is_stable_import(test.left.value, binding):
+            return None
+    else:
+        binding = names.get(name)
     if not (
         isinstance(binding, rope.base.pynames.ImportedModule)
         and binding.importing_module is module
         and binding.module_name == "sys"
         and binding.level == 0
-        and _has_stdlib_import_prelude(module, node)
+        and (names is None or _has_stdlib_import_prelude(module, node))
     ):
         return None
     namespace = binding.get_object()
@@ -405,22 +422,22 @@ class ScopeNameFinder:
             try:
                 return (None, class_scope.pyobject[name])
             except rope.base.exceptions.AttributeNotFoundError:
-                return (None, None)
+                # A nonlocal declaration gives the name to an outer function.
+                return (None, class_scope.lookup(name))
         # function header
         if self._is_function_name_in_function_header(structural_scope, offset, lineno):
             name = self.worder.get_primary_at(offset).strip()
-            return (None, structural_scope.parent[name])
-        # module in a from statement or an imported name that is aliased
-        if self.worder.is_from_statement_module(
-            offset
-        ) or self.worder.is_import_statement_aliased_module(offset):
+            # A global or nonlocal declaration gives the name to an outer scope.
+            return (None, structural_scope.parent.lookup(name))
+        # module in a from statement
+        if self.worder.is_from_statement_module(offset):
             module = self.worder.get_primary_at(offset)
             module_pyname = self._find_module(module)
             return (None, module_pyname)
-        if self.worder.is_from_aliased(offset):
-            name = self.worder.get_from_aliased(offset)
-        else:
-            name = self.worder.get_primary_at(offset)
+        import_name = index.import_name_at(offset)
+        if import_name is not None:
+            return import_name.package, import_name.pyname
+        name = self.worder.get_primary_at(offset)
         primary, pyname = eval_str2(holding_scope, name)
         from rope.base.sourcebindings import SourceValueName
 
@@ -954,38 +971,48 @@ class StatementEvaluator(ast.RopeNodeVisitor):
             receiver = callable_receiver
             descriptor_owner = receiver.get_object().get_type()
         key = node.slice.value if isinstance(node.slice, ast.Index) else node.slice
-        starred = isinstance(key, ast.Starred)
-        if starred:
-            # PEP 646: the starred subscription syntax exists only at the
-            # expression level; evaluate the target so the typing alias
-            # validation receives the unpack fact, not the star node.
-            key = key.value
-        args = arguments.Arguments([key], self.scope, called)
+        unpacked = self._unpacked_key(key)
+        if unpacked is None and isinstance(key, ast.Starred):
+            # Runtime rejects every non-TypeVarTuple starred subscript;
+            # rope models that failure as no result.
+            return
+        args = (
+            arguments.Arguments([key], self.scope, called)
+            if unpacked is None
+            else arguments.ObjectArguments([rope.base.pynames.UnboundName(unpacked)])
+        )
         args = arguments.bind_method(
             receiver, called, args, self.scope, owner=descriptor_owner
         )
-        if starred:
-            target = eval_node(self.scope, key)
-            if target is None or not rope.base.builtins._is_runtime_class(
-                target.get_object().get_type(), typing.TypeVarTuple
-            ):
-                # Runtime rejects every non-TypeVarTuple starred subscript;
-                # rope models that failure as no result.
-                return
-            args = arguments.bind_method(
-                receiver,
-                called,
-                arguments.ObjectArguments(
-                    [
-                        rope.base.pynames.UnboundName(
-                            rope.base.builtins.UnpackedTypeVarTuple(target.get_object())
-                        )
-                    ]
-                ),
-                self.scope,
-                owner=descriptor_owner,
-            )
         self.result = rope.base.pynames.UnboundName(called.get_returned_object(args))
+
+    def _unpacked_key(self, key):
+        """Evaluate a subscription key holding ``*Ts``, or return None.
+
+        PEP 646: the starred subscription syntax exists only at the
+        expression level, so the typing alias validation receives the unpack
+        fact, not the star node. The parser wraps ``C[*Ts]`` in a tuple, the
+        same shape as ``C[T, *Ts]``.
+
+        """
+        elements = key.elts if isinstance(key, ast.Tuple) else [key]
+        if not any(isinstance(element, ast.Starred) for element in elements):
+            return None
+        objects = []
+        for element in elements:
+            starred = isinstance(element, ast.Starred)
+            pyname = eval_node(self.scope, element.value if starred else element)
+            pyobject = pyname.get_object() if pyname is not None else None
+            if starred:
+                if pyobject is None or not rope.base.builtins._is_runtime_class(
+                    pyobject.get_type(), typing.TypeVarTuple
+                ):
+                    return None
+                pyobject = rope.base.builtins.UnpackedTypeVarTuple(pyobject)
+            objects.append(pyobject)
+        if isinstance(key, ast.Tuple):
+            return rope.base.builtins.get_tuple(*objects)
+        return objects[0]
 
     def _Slice(self, node):
         self.result = self._get_builtin_name("slice")

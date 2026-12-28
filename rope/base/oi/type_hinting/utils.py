@@ -105,7 +105,12 @@ def get_class_with_attr_name(pyname):
 
     if not isinstance(pyname, rope.base.pynamesdef.AssignedName):
         return None
-    lineno = get_lineno_for_node(pyname.assignments[0].ast_node)
+    if pyname.assignments:
+        lineno = get_lineno_for_node(pyname.assignments[0].ast_node)
+    else:
+        _, lineno = pyname.get_definition_location()
+        if lineno is None:
+            return None
     holding_scope = pyname.module.get_scope().get_inner_scope_for_line(lineno)
     pyobject = holding_scope.pyobject
     if isinstance(pyobject, PyClass):
