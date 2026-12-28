@@ -1,5 +1,8 @@
+import ast
 import unittest
 from textwrap import dedent
+
+import pytest
 
 from rope.base.prefs import (
     DEFAULT_IMPORT_STYLE,
@@ -8,7 +11,12 @@ from rope.base.prefs import (
     Prefs,
     get_preferred_import_style,
 )
-from rope.refactor.importutils import ImportTools, add_import, importinfo
+from rope.refactor.importutils import (
+    ImportTools,
+    add_import,
+    get_module_imports,
+    importinfo,
+)
 from ropetest import testutils
 
 
@@ -291,6 +299,69 @@ class ImportUtilsTest(unittest.TestCase):
         module_with_imports.remove_unused_imports()
         self.assertEqual("", module_with_imports.get_changed_source())
 
+    def test_imports_used_in_string_annotations(self):
+        annotations = [
+            'value: "mod1.Baz"\n',
+            'class C:\n    value: "mod1.Baz"\n',
+            'def f(value: "mod1.Baz"):\n    pass\n',
+            'def f() -> "mod1.Baz":\n    pass\n',
+            'async def f(value: "mod1.Baz") -> "mod1.Baz":\n    pass\n',
+            'def f(mod1: "mod1.Baz", /, *, other: "mod1.Baz"):\n    pass\n',
+            'value: list["mod1.Baz"]\n',
+            'value: "list[mod1.Baz]"\n',
+            'def f(*values: "mod1.Baz", **named: "mod1.Baz"):\n    pass\n',
+        ]
+        for annotation in annotations:
+            with self.subTest(annotation=annotation):
+                source = "from pkg1 import mod1\n\n" + annotation
+                self.mod.write(source)
+                pymod = self.project.get_module("mod")
+                imports = self.import_tools.module_imports(pymod)
+                imports.remove_unused_imports()
+                self.assertEqual(source, imports.get_changed_source())
+
+    def test_imported_class_used_in_string_annotation(self):
+        self.mod1.write("class Baz:\n    pass\n")
+        source = 'from pkg1.mod1 import Baz\n\nvalue: "Baz"\n'
+        self.mod.write(source)
+        imports = self.import_tools.module_imports(self.project.get_module("mod"))
+        imports.remove_unused_imports()
+        self.assertEqual(source, imports.get_changed_source())
+
+    def test_imports_not_used_by_ordinary_strings(self):
+        self.mod.write('from pkg1 import mod1\n\nvalue = "mod1.Baz"\n')
+        imports = self.import_tools.module_imports(self.project.get_module("mod"))
+        imports.remove_unused_imports()
+        self.assertNotIn("from pkg1", imports.get_changed_source())
+
+    def test_imports_not_used_by_literal_annotation_values(self):
+        self.mod.write(
+            'from typing import Literal, Annotated\n'
+            'from pkg1 import mod1\n\n'
+            'value: Literal["mod1"]\n'
+            'other: Annotated[int, "mod1"]\n'
+        )
+        imports = self.import_tools.module_imports(self.project.get_module("mod"))
+        imports.remove_unused_imports()
+        self.assertNotIn("from pkg1", imports.get_changed_source())
+        self.assertIn("from typing import", imports.get_changed_source())
+
+    def test_imports_not_used_by_aliased_literal_annotation_values(self):
+        self.mod.write(
+            "from typing import Literal as L\n"
+            "from pkg1 import mod1\n\n"
+            'value: L["mod1.Baz"]\n'
+        )
+        imports = self.import_tools.module_imports(self.project.get_module("mod"))
+        imports.remove_unused_imports()
+        self.assertNotIn("from pkg1", imports.get_changed_source())
+
+    def test_invalid_string_annotation_does_not_crash_import_cleanup(self):
+        self.mod.write('from pkg1 import mod1\n\nvalue: "invalid ["\n')
+        imports = self.import_tools.module_imports(self.project.get_module("mod"))
+        imports.remove_unused_imports()
+        self.assertNotIn("from pkg1", imports.get_changed_source())
+
     def test_simple_removing_unused_imports_for_froms(self):
         self.mod1.write(dedent("""\
             def a_func():
@@ -400,6 +471,32 @@ class ImportUtilsTest(unittest.TestCase):
         module_with_imports.add_import(new_import)
         self.assertEqual("import pkg1.mod1\n", module_with_imports.get_changed_source())
 
+    def test_adding_imports_keeps_comment_above_following_import(self):
+        self.mod.write(dedent("""\
+            import pkg2.mod3
+
+            # Import-only contract.
+            import pkg2.mod2
+
+            pkg2.mod2, pkg2.mod3
+        """))
+        pymod = self.project.get_module("mod")
+        module_with_imports = self.import_tools.module_imports(pymod)
+        new_import = self.import_tools.get_import(self.mod1)
+        module_with_imports.add_import(new_import)
+        self.assertEqual(
+            dedent("""\
+                import pkg2.mod3
+
+                # Import-only contract.
+                import pkg2.mod2
+                import pkg1.mod1
+
+                pkg2.mod2, pkg2.mod3
+            """),
+            module_with_imports.get_changed_source(),
+        )
+
     def test_adding_imports_no_pull_to_top(self):
         self.mod.write(dedent("""\
             import pkg2.mod3
@@ -440,6 +537,317 @@ class ImportUtilsTest(unittest.TestCase):
         self.assertEqual(
             "from pkg1.mod1 import a_func, another_func\n",
             module_with_imports.get_changed_source(),
+        )
+
+    def _add_another_func(self, source):
+        self.mod1.write("a_func = b_func = another_func = 1\n")
+        self.mod.write(source)
+        module_with_imports = self.import_tools.module_imports(
+            self.project.get_module("mod")
+        )
+        module_with_imports.add_import(
+            importinfo.FromImport("pkg1.mod1", 0, [("another_func", None)])
+        )
+        return module_with_imports.get_changed_source()
+
+    def test_adding_the_first_import_keeps_the_module_docstring(self):
+        added = "from pkg1.mod1 import another_func\n"
+        self.project.prefs["pull_imports_to_top"] = False
+        for docstring, rest in (
+            ('"""Doc."""\n', "x = 1\n"),
+            ('"""Doc.\n\nMore.\n"""\n', "\nx = 1\n"),
+            ('"""Doc."""; x = 1\n', "y = 2\n"),
+            ('"""Doc."""', ""),
+            ('"""Doc."""; x = [\n    1,\n]\n', "y = 2\n"),
+        ):
+            with self.subTest(docstring=docstring):
+                self.assertEqual(
+                    docstring.rstrip("\n") + "\n" + added + rest,
+                    self._add_another_func(docstring + rest),
+                )
+
+    def test_adding_an_import_below_a_docstring_line_that_continues(self):
+        for pull_to_top in (True, False):
+            with self.subTest(pull_to_top=pull_to_top):
+                self.project.prefs["pull_imports_to_top"] = pull_to_top
+                tree = ast.parse(
+                    self._add_another_func('"""Doc."""; x = [\n    1,\n]\ny = 2\n')
+                )
+                self.assertEqual("Doc.", ast.get_docstring(tree))
+                self.assertEqual(
+                    ["Expr", "Assign", "ImportFrom", "Assign"],
+                    [type(node).__name__ for node in tree.body],
+                )
+
+    def test_adding_the_first_import_keeps_the_shebang_and_the_encoding(self):
+        added = "from pkg1.mod1 import another_func\n"
+        self.project.prefs["pull_imports_to_top"] = False
+        for head, rest in (
+            ("#!/usr/bin/env python\n", "x = 1\n"),
+            ("# -*- coding: utf-8 -*-\n", "x = 1\n"),
+            ("#!/usr/bin/env python\n# coding: utf-8\n", "\nx = 1\n"),
+            ("# License\n# vim: set fileencoding=utf-8 :\n", "x = 1\n"),
+            ("\n# coding: utf-8\n", "x = 1\n"),
+            ("", "# About x\nx = 1\n"),
+            ("", "x = dict(\n# encoding=utf-8\na=1)\n"),
+            ("", "x = 1\n# coding: utf-8\ny = 2\n"),
+            ("", ""),
+        ):
+            with self.subTest(head=head, rest=rest):
+                self.assertEqual(
+                    head + added + rest, self._add_another_func(head + rest)
+                )
+
+    def test_adding_the_first_import_keeps_the_header_comments_together(self):
+        added = "from pkg1.mod1 import another_func\n"
+        shebang, coding = "#!/bin/sh\n", "# coding: utf-8\n"
+        license = "# License\n"
+        for head, comments, blanks, body in (
+            (shebang + coding, license, "", ""),
+            (coding, license, "", ""),
+            (shebang, license, "", ""),
+            (shebang, "\n" + license, "", ""),
+            (shebang + coding, license, "", "x = 1\n"),
+            (shebang + coding, license, "\n", "x = 1\n"),
+            (shebang + coding, license, "\n\n", "def f(): pass\n"),
+            (coding, license + "\n# About x\n", "", "x = 1\n"),
+        ):
+            source = head + comments + blanks + body
+            with self.subTest(source=source):
+                self.project.prefs["pull_imports_to_top"] = True
+                self.assertEqual(
+                    head + comments + added + body, self._add_another_func(source)
+                )
+                self.project.prefs["pull_imports_to_top"] = False
+                self.assertEqual(
+                    head + added + comments + blanks + body,
+                    self._add_another_func(source),
+                )
+
+    def test_adding_an_import_below_a_last_line_without_a_newline(self):
+        added = "from pkg1.mod1 import another_func\n"
+        for pull_to_top in (True, False):
+            for source in ("#!/usr/bin/env python", "# coding: utf-8", '"""Doc."""'):
+                with self.subTest(pull_to_top=pull_to_top, source=source):
+                    self.project.prefs["pull_imports_to_top"] = pull_to_top
+                    self.assertEqual(
+                        source + "\n" + added, self._add_another_func(source)
+                    )
+
+    def test_splitting_an_import_keeps_its_names_above_their_uses(self):
+        self.project.prefs["split_imports"] = True
+        self.project.prefs["pull_imports_to_top"] = False
+        for source, expected in (
+            (
+                "import os, sys; x = os; y = sys\nz = 1\n",
+                "import os\nimport sys\nx = os\ny = sys\nz = 1\n",
+            ),
+            (
+                "z = 1; from pkg1 import mod1, mod2; x = mod1\nimport os\n",
+                "z = 1\nfrom pkg1 import mod1\nfrom pkg1 import mod2\n"
+                "x = mod1\nimport os\n",
+            ),
+            (
+                "import os, sys\nx = os\nimport re\n",
+                "import os\nimport sys\nx = os\nimport re\n",
+            ),
+        ):
+            with self.subTest(source=source):
+                self.mod.write(source)
+                self.assertEqual(
+                    expected,
+                    self.import_tools.organize_imports(
+                        self.project.get_pymodule(self.mod), unused=False, sort=False
+                    ),
+                )
+
+    def test_adding_imports_counts_lines_as_the_parser_does(self):
+        self.project.prefs["pull_imports_to_top"] = False
+        for separator in ("\x0c", "\x0b", "\x1c", "\x85", "\u2028"):
+            with self.subTest(separator=separator):
+                before = f'text = "a{separator}b"  # kept\n'
+                self.assertEqual(
+                    f"{before}from pkg1.mod1 import a_func, another_func\nlast = 1\n",
+                    self._add_another_func(
+                        f"{before}from pkg1.mod1 import a_func\nlast = 1\n"
+                    ),
+                )
+
+    def test_pulling_imports_to_top_counts_lines_as_the_parser_does(self):
+        before = 'text = "a\x0cb"  # kept\n'
+        changed = self._add_another_func(
+            f"import pkg2.mod2\n{before}from pkg1.mod1 import a_func\nlast = 1\n"
+        )
+        self.assertEqual(
+            "import pkg2.mod2\nfrom pkg1.mod1 import a_func, another_func\n"
+            f"{before}last = 1\n",
+            changed,
+        )
+
+    def test_adding_from_imports_keeps_the_comment_of_the_line(self):
+        self.assertEqual(
+            "from pkg1.mod1 import a_func, another_func  # public\n",
+            self._add_another_func("from pkg1.mod1 import a_func  # public\n"),
+        )
+
+    def test_adding_from_imports_keeps_the_comments_of_each_name(self):
+        self.assertEqual(
+            dedent("""\
+                from pkg1.mod1 import (  # public
+                    # First.
+                    a_func,  # one
+                    b_func as b,
+                    another_func,
+                    # Last.
+                )  # end
+            """),
+            self._add_another_func(dedent("""\
+                from pkg1.mod1 import (  # public
+                    # First.
+                    a_func,  # one
+                    b_func as b
+                    # Last.
+                )  # end
+            """)),
+        )
+
+    def test_removing_a_name_removes_only_its_own_comments(self):
+        self.mod1.write("a_func = b_func = c_func = d_func = 1\n")
+        self.mod.write(dedent("""\
+            from pkg1.mod1 import (
+                # First.
+                a_func,  # one
+                b_func,
+                c_func, d_func,  # shared
+            )
+        """))
+        for removed, expected in (
+            ({"a_func"}, "    b_func,\n    c_func,\n    d_func,  # shared\n"),
+            ({"b_func", "d_func"}, "    # First.\n    a_func,  # one\n    c_func,  # shared\n"),
+            ({"b_func", "c_func", "d_func"}, "    # First.\n    a_func,  # one\n"),
+        ):
+            with self.subTest(removed=removed):
+                module_with_imports = self.import_tools.module_imports(
+                    self.project.get_module("mod")
+                )
+                module_with_imports.filter_names(
+                    lambda name, removed=removed: name not in removed
+                )
+                self.assertEqual(
+                    f"from pkg1.mod1 import (\n{expected})\n",
+                    module_with_imports.get_changed_source(),
+                )
+
+    def test_changing_from_imports_to_normal_imports_keeps_statement_comments(self):
+        self.mod1.write("a_func = 1\n")
+        self.mod.write(dedent("""\
+            from pkg1.mod1 import (  # public
+                a_func,  # one
+                # Last.
+            )
+            x = a_func
+        """))
+        self.assertEqual(
+            "import pkg1.mod1  # public  # Last.\nx = pkg1.mod1.a_func\n",
+            self.import_tools.froms_to_imports(self.project.get_module("mod")),
+        )
+
+    def test_adding_a_star_keeps_the_comments_of_the_statement(self):
+        self.mod1.write("a_func = 1\n")
+        self.mod.write("from pkg1.mod1 import (  # public\n    a_func,  # one\n)\n")
+        module_with_imports = self.import_tools.module_imports(
+            self.project.get_module("mod")
+        )
+        module_with_imports.add_import(
+            importinfo.FromImport("pkg1.mod1", 0, [("*", None)])
+        )
+        self.assertEqual(
+            "from pkg1.mod1 import *  # public\n",
+            module_with_imports.get_changed_source(),
+        )
+
+    def test_adding_from_imports_with_a_repeated_name_keeps_each_comment_once(self):
+        self.assertEqual(
+            dedent("""\
+                from pkg1.mod1 import (
+                    # First.
+                    # Second.
+                    a_func,
+                    a_func,
+                    another_func,
+                )
+            """),
+            self._add_another_func(dedent("""\
+                from pkg1.mod1 import (
+                    # First.
+                    a_func,
+                    # Second.
+                    a_func,
+                )
+            """)),
+        )
+
+    def test_adding_from_imports_with_the_comma_on_its_own_line(self):
+        self.assertEqual(
+            dedent("""\
+                from pkg1.mod1 import (  # public
+                    a_func,  # one
+                    b_func,
+                    another_func,
+                )
+            """),
+            self._add_another_func(dedent("""\
+                from pkg1.mod1 import (  # public
+                    a_func
+                    ,  # one
+                    b_func,
+                )
+            """)),
+        )
+
+    def test_a_comment_after_the_closing_parenthesis_goes_with_its_line(self):
+        source = "from pkg1.mod1 import (a_func,\n    b_func)  # two\n"
+        self.assertEqual(
+            dedent("""\
+                from pkg1.mod1 import (
+                    a_func,
+                    b_func,  # two
+                    another_func,
+                )
+            """),
+            self._add_another_func(source),
+        )
+        self.mod.write(source)
+        module_with_imports = self.import_tools.module_imports(
+            self.project.get_module("mod")
+        )
+        module_with_imports.filter_names(lambda name: name != "b_func")
+        self.assertEqual(
+            "from pkg1.mod1 import a_func\n", module_with_imports.get_changed_source()
+        )
+
+    def test_adding_from_imports_beside_another_statement(self):
+        self.mod2.write("y = z = 1\n")
+        changed = self._add_another_func(
+            "from pkg1.mod1 import (a_func); from pkg2.mod2 import (y, z)  # c\n"
+        )
+        self.assertEqual(
+            "from pkg1.mod1 import a_func, another_func\n"
+            "from pkg2.mod2 import (y, z)  # c\n",
+            changed,
+        )
+
+    def test_removing_the_only_commented_name_joins_the_statement(self):
+        self.mod1.write("a_func = b_func = 1\n")
+        self.mod.write(
+            "from pkg1.mod1 import (\n    a_func,  # one\n    b_func,\n)\n"
+        )
+        module_with_imports = self.import_tools.module_imports(
+            self.project.get_module("mod")
+        )
+        module_with_imports.filter_names(lambda name: name != "a_func")
+        self.assertEqual(
+            "from pkg1.mod1 import b_func\n", module_with_imports.get_changed_source()
         )
 
     def test_adding_to_star_imports(self):
@@ -980,6 +1388,19 @@ class ImportUtilsTest(unittest.TestCase):
             "from pkg1 import mod1\nimport mod1\n",
             self.import_tools.relatives_to_absolutes(pymod),
         )
+
+    def test_transform_relatives_to_absolute_keeps_a_package_without_init(self):
+        namespace = self.project.root.create_folder("nspkg")
+        inner = testutils.create_package(self.project, "inner", namespace)
+        testutils.create_module(self.project, "leaf", inner)
+        code = dedent("""\
+            import nspkg.inner.leaf
+            from nspkg.inner import leaf
+            from nspkg.inner.leaf import name
+        """)
+        self.mod2.write(code)
+        pymod = self.project.get_pymodule(self.mod2)
+        self.assertEqual(code, self.import_tools.relatives_to_absolutes(pymod))
 
     def test_transform_relatives_to_absolute_imports_for_normal_imports(self):
         self.mod2.write("import mod3\n")
@@ -1707,6 +2128,23 @@ class ImportUtilsTest(unittest.TestCase):
         pymod = self.project.get_pymodule(self.mod)
         self.assertEqual(expected, self.import_tools.organize_imports(pymod))
 
+    def test_package_used_imports_include_its_declared_exports(self):
+        self.pkg1.get_child("__init__.py").write(dedent("""\
+            from os import path
+
+
+            __all__ = ["path"]
+        """))
+        package = self.project.get_module("pkg1")
+        module_imports = get_module_imports(self.project, package)
+        self.assertEqual(
+            ["from os import path"],
+            [
+                statement.get_import_statement()
+                for statement in module_imports.get_used_imports(package)
+            ],
+        )
+
     def test_organizing_imports_all_star_with_variables(self):
         code = expected = dedent("""\
             from package import name_one, name_two
@@ -1812,7 +2250,7 @@ class ImportUtilsTest(unittest.TestCase):
         pymod = self.project.get_pymodule(self.mod)
         self.assertEqual(expected, self.import_tools.organize_imports(pymod))
 
-    @testutils.time_limit(60)
+    @pytest.mark.timeout(60)
     def test_organizing_imports_all_star_no_infinite_loop(self):
         code = expected = dedent("""\
             from package import name_one, name_two
@@ -1947,6 +2385,37 @@ class ImportUtilsTest(unittest.TestCase):
             return import_stmt.start_line <= lineno < import_stmt.end_line
 
         return import_filter
+
+    def test_filtered_duplicate_removal_preserves_distinct_from_imports(self):
+        for imported in ("mod3", "mod3 as other", "*"):
+            with self.subTest(imported=imported):
+                source = dedent(f"""\
+                    from pkg2 import mod2
+                    from pkg2 import {imported}
+                """)
+                self.mod.write(source)
+                pymod = self.project.get_pymodule(self.mod)
+                module_imports = self.import_tools.module_imports(
+                    pymod, self._line_filter(2)
+                )
+                module_imports.remove_duplicates()
+                self.assertEqual(source, module_imports.get_changed_source())
+
+    def test_filtered_duplicate_removal_still_removes_covered_imports(self):
+        for imported in ("mod2", "mod2, mod3", "*"):
+            with self.subTest(imported=imported):
+                expected = dedent(f"""\
+                    from pkg2 import {imported}
+                """)
+                self.mod.write(expected + dedent("""\
+                    from pkg2 import mod2
+                """))
+                pymod = self.project.get_pymodule(self.mod)
+                module_imports = self.import_tools.module_imports(
+                    pymod, self._line_filter(2)
+                )
+                module_imports.remove_duplicates()
+                self.assertEqual(expected, module_imports.get_changed_source())
 
     def test_filtered_expand_stars(self):
         self.pkg1.get_child("__init__.py").write("var1 = 1\n")
@@ -2090,6 +2559,224 @@ class ImportUtilsTest(unittest.TestCase):
         module_with_imports = self.import_tools.module_imports(pymod)
         imports = module_with_imports.get_used_imports(pymod)
         self.assertEqual(1, len(imports))
+
+
+# Each case: source, then the whole output of adding ``c``, of removing ``a``,
+# of emptying the ``pkg1.mod1`` import, and of changing nothing with the imports
+# pulled to the top.
+SHARED_LINE_CASES = {
+    "import first": (
+        "from pkg1.mod1 import a, b; x = 1  # c\n",
+        "from pkg1.mod1 import a, b, c\nx = 1  # c\n",
+        "from pkg1.mod1 import b\nx = 1  # c\n",
+        "x = 1  # c\n",
+        "from pkg1.mod1 import a, b\nx = 1  # c\n",
+    ),
+    "import last": (
+        "x = 1; from pkg1.mod1 import a, b  # c\n",
+        "x = 1\nfrom pkg1.mod1 import a, b, c  # c\n",
+        "x = 1\nfrom pkg1.mod1 import b  # c\n",
+        "x = 1\n",
+        "from pkg1.mod1 import a, b  # c\nx = 1\n",
+    ),
+    "import in the middle": (
+        "x = 1; from pkg1.mod1 import a, b; y = 2\n",
+        "x = 1\nfrom pkg1.mod1 import a, b, c\ny = 2\n",
+        "x = 1\nfrom pkg1.mod1 import b\ny = 2\n",
+        "x = 1\ny = 2\n",
+        "from pkg1.mod1 import a, b\nx = 1\ny = 2\n",
+    ),
+    "two imports": (
+        "from pkg1.mod1 import a, b; import sys  # c\n",
+        "from pkg1.mod1 import a, b, c\nimport sys  # c\n",
+        "from pkg1.mod1 import b\nimport sys  # c\n",
+        "import sys  # c\n",
+        "from pkg1.mod1 import a, b\nimport sys  # c\n",
+    ),
+    "three imports": (
+        "import sys; from pkg1.mod1 import a, b; import os\n",
+        "import sys\nfrom pkg1.mod1 import a, b, c\nimport os\n",
+        "import sys\nfrom pkg1.mod1 import b\nimport os\n",
+        "import sys\nimport os\n",
+        "import sys\nfrom pkg1.mod1 import a, b\nimport os\n",
+    ),
+    "parenthesized import": (
+        "from pkg1.mod1 import (\n    a,\n    b,\n); x = 1\n",
+        "from pkg1.mod1 import a, b, c\nx = 1\n",
+        "from pkg1.mod1 import b\nx = 1\n",
+        "x = 1\n",
+        "from pkg1.mod1 import (\n    a,\n    b,\n)\nx = 1\n",
+    ),
+    "after a multiline statement": (
+        "x = [\n    1]; from pkg1.mod1 import a, b\n",
+        "x = [\n    1]\nfrom pkg1.mod1 import a, b, c\n",
+        "x = [\n    1]\nfrom pkg1.mod1 import b\n",
+        "x = [\n    1]\n",
+        "from pkg1.mod1 import a, b\nx = [\n    1]\n",
+    ),
+    "after a backslash": (
+        "x = 1; \\\nfrom pkg1.mod1 import a, b\n",
+        "x = 1\nfrom pkg1.mod1 import a, b, c\n",
+        "x = 1\nfrom pkg1.mod1 import b\n",
+        "x = 1\n",
+        "from pkg1.mod1 import a, b\nx = 1\n",
+    ),
+    "trailing semicolon after the import": (
+        "x = 1; from pkg1.mod1 import a, b;\n",
+        "x = 1\nfrom pkg1.mod1 import a, b, c\n",
+        "x = 1\nfrom pkg1.mod1 import b\n",
+        "x = 1\n",
+        "from pkg1.mod1 import a, b;\nx = 1\n",
+    ),
+    "trailing semicolon after a statement": (
+        "from pkg1.mod1 import a, b; x = 1;\n",
+        "from pkg1.mod1 import a, b, c\nx = 1;\n",
+        "from pkg1.mod1 import b\nx = 1;\n",
+        "x = 1;\n",
+        "from pkg1.mod1 import a, b\nx = 1;\n",
+    ),
+    "non-ascii before the import": (
+        "x = '\u00e9\u00e9'; from pkg1.mod1 import a, b; y = 2\n",
+        "x = '\u00e9\u00e9'\nfrom pkg1.mod1 import a, b, c\ny = 2\n",
+        "x = '\u00e9\u00e9'\nfrom pkg1.mod1 import b\ny = 2\n",
+        "x = '\u00e9\u00e9'\ny = 2\n",
+        "from pkg1.mod1 import a, b\nx = '\u00e9\u00e9'\ny = 2\n",
+    ),
+    "docstring": (
+        '"""Doc\n"""; from pkg1.mod1 import a, b\n',
+        '"""Doc\n"""\nfrom pkg1.mod1 import a, b, c\n',
+        '"""Doc\n"""\nfrom pkg1.mod1 import b\n',
+        '"""Doc\n"""\n',
+        '"""Doc\n"""\nfrom pkg1.mod1 import a, b\n',
+    ),
+}
+
+# The cases where pulling to the top also moves a changed import: the whole
+# output of adding ``c`` and of removing ``a``.
+PULLED_CHANGES = {
+    "import last": (
+        "from pkg1.mod1 import a, b, c  # c\nx = 1\n",
+        "from pkg1.mod1 import b  # c\nx = 1\n",
+    ),
+    "import in the middle": (
+        "from pkg1.mod1 import a, b, c\nx = 1\ny = 2\n",
+        "from pkg1.mod1 import b\nx = 1\ny = 2\n",
+    ),
+    "after a multiline statement": (
+        "from pkg1.mod1 import a, b, c\nx = [\n    1]\n",
+        "from pkg1.mod1 import b\nx = [\n    1]\n",
+    ),
+    "after a backslash": (
+        "from pkg1.mod1 import a, b, c\nx = 1\n",
+        "from pkg1.mod1 import b\nx = 1\n",
+    ),
+    "trailing semicolon after the import": (
+        "from pkg1.mod1 import a, b, c\nx = 1\n",
+        "from pkg1.mod1 import b\nx = 1\n",
+    ),
+    "non-ascii before the import": (
+        "from pkg1.mod1 import a, b, c\nx = '\u00e9\u00e9'\ny = 2\n",
+        "from pkg1.mod1 import b\nx = '\u00e9\u00e9'\ny = 2\n",
+    ),
+}
+
+
+def _module_imports(project, source, pull_to_top):
+    package = testutils.create_package(project, "pkg1")
+    testutils.create_module(project, "mod1", package).write("a = b = c = 1\n")
+    module = testutils.create_module(project, "mod")
+    module.write(source)
+    project.prefs.set("pull_imports_to_top", pull_to_top)
+    return ImportTools(project).module_imports(project.get_pymodule(module))
+
+
+def _add_c(imports):
+    imports.add_import(importinfo.FromImport("pkg1.mod1", 0, [("c", None)]))
+
+
+@pytest.mark.parametrize("pull_to_top", [True, False])
+@pytest.mark.parametrize("case", SHARED_LINE_CASES)
+@pytest.mark.parametrize("change", ["unchanged", "add", "remove", "empty"])
+def test_import_sharing_a_line(project, change, case, pull_to_top):
+    source, added, removed, emptied, pulled = SHARED_LINE_CASES[case]
+    if pull_to_top:
+        added, removed = PULLED_CHANGES.get(case, (added, removed))
+    imports = _module_imports(project, source, pull_to_top)
+    if change == "add":
+        _add_c(imports)
+        expected = added
+    elif change == "remove":
+        imports.filter_names(lambda name: name != "a")
+        expected = removed
+    elif change == "empty":
+        imports.filter_names(lambda name: name not in ("a", "b"))
+        expected = emptied
+    else:
+        expected = pulled if pull_to_top else source
+
+    result = imports.get_changed_source()
+
+    assert result == expected
+    ast.parse(result)
+
+
+@pytest.mark.parametrize(
+    "source, expected",
+    [
+        (
+            "x = 1; import sys; import os\n",
+            "import os\nimport sys\n\n\nx = 1\n",
+        ),
+        (
+            "import sys; x = 1; import os  # c\n",
+            "import os  # c\nimport sys\n\n\nx = 1\n",
+        ),
+        (
+            '"""Doc"""; import sys; x = 1\n',
+            '"""Doc"""\nimport sys\n\n\nx = 1\n',
+        ),
+    ],
+)
+def test_sorting_imports_sharing_a_line(project, source, expected):
+    imports = _module_imports(project, source, True)
+
+    imports.sort_imports()
+
+    assert imports.get_changed_source() == expected
+
+
+@pytest.mark.parametrize(
+    "source, expected",
+    [
+        (
+            "x = 0\n# About.\nimport sys; y = 1\n",
+            "# About.\nimport sys\nx = 0\ny = 1\n",
+        ),
+        (
+            "x = 0\n# About.\ny = 1; import sys\n",
+            "import sys\nx = 0\n# About.\ny = 1\n",
+        ),
+        (
+            "import os\n\nx = 1; import sys; import re\n",
+            "import os\nimport sys\nimport re\nx = 1\n",
+        ),
+    ],
+)
+def test_pulling_imports_from_a_shared_line(project, source, expected):
+    imports = _module_imports(project, source, True)
+
+    assert imports.get_changed_source() == expected
+
+
+@pytest.mark.parametrize("newline", ["\n", ""])
+def test_new_import_leaves_a_shared_line_as_written(project, newline):
+    imports = _module_imports(project, "import sys ;  x = 1" + newline, False)
+
+    _add_c(imports)
+
+    assert imports.get_changed_source() == (
+        "import sys ;  x = 1\nfrom pkg1.mod1 import c\n"
+    )
 
 
 class AddImportTest(unittest.TestCase):
