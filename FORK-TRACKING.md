@@ -13,7 +13,11 @@ Open follow-ups for the `marlon-costa-dc/rope` fork. Update this file whenever a
 - `dc-use` is the fork's default and integration branch. The upstream
   integration branch is `python-rope/rope:master`. The fork publishes no
   `main` or `master` head as of 2026-11-30.
-- The current release is
+- The current release is `1.16.0+dc.15`, prepared on 2026-12-28. It merges
+  upstream master at `7a6689df` (python-rope 1.16.0 plus 117 commits after
+  `3ca750b8`) into `dc-use` and collects the pending changelog fragments.
+  `CHANGELOG.md` lists every change that a user can notice.
+- The previous release is
   [1.15.2+dc.14](https://github.com/marlon-costa-dc/rope/releases/tag/1.15.2%2Bdc.14),
   prepared on 2026-12-24. It contains the pull requests merged into `dc-use`
   since the dc.13 tag, from #97 on, #100 and #110 included (#102 and #104
@@ -30,10 +34,50 @@ Open follow-ups for the `marlon-costa-dc/rope` fork. Update this file whenever a
   surface duplicated by the upstream-master merge. The dc11 candidate had
   reconciled the fork's open PRs with the producer and upstream master at
   `7821940d` (fork PR #88; Python 3.14 rename correction in #89).
-- Upstream base: `40f4a841` (python-rope 1.16.0), merged into the fork on
-  2026-12-01 (lane `sync/upstream-1.16.0-20261201`), then upstream master at
+- Upstream base: `7a6689df` (upstream master, python-rope 1.16.0 plus 117
+  commits after `3ca750b8`), merged into the fork on 2026-12-28 (lane
+  `wip/upstream-merge-20261228`). Earlier bases: `40f4a841` (python-rope
+  1.16.0) on 2026-12-01 (lane `sync/upstream-1.16.0-20261201`), then
   `3ca750b8` on 2026-12-11 (merge commit `92917598` of the fork). The fork
-  version is 1.15.2+dc.14.
+  version is 1.16.0+dc.15.
+- The 2026-12-28 upstream merge resolved conflicts in 19 files. The fork's
+  code kept precedence wherever both sides fixed the same behavior, and
+  upstream's new behavior was adopted:
+  - `rope/base/simplify.py`: the fork's `_blank_interpolated_literal_brackets`
+    was retired; upstream's `_analysis_regions` now skips literal brackets in
+    templates, and the fork's form-feed replacement is kept.
+  - `rope/refactor/patchedast.py`: upstream's `_find_token` (NFKC names) and
+    `_extend_joined_string_to` are combined with the fork's literal-aware
+    `consume` and `_enclosing_literal`.
+  - `rope/refactor/rename.py`: the fork's `_get_preserved_imports` and
+    `_rename_import_name` remain; upstream's `is_expression` grouping was
+    adopted. Upstream's `_export_ranges` is covered by the fork's
+    `occurrences(exports=True)`.
+  - `rope/refactor/inline.py`: the fork's `_rename_and_remove_assignment`
+    remains and applies upstream's `group_expression`; upstream's keyword
+    unpacking refusal and positional-only refusal are both kept.
+  - `rope/refactor/importutils/module_imports.py`: the fork's binding-index
+    `annotation_arguments` remains; upstream's `_visit_type_params` and
+    `_TypeAlias` traversal were adopted.
+  - `rope/refactor/extract.py`: upstream's `_get_before_class` and
+    `PyDefinedObject` check were adopted; the fork's class-body extraction
+    behavior remains.
+  - `rope/base/oi/soa.py`: the fork's visitor factory and semantics remain; the
+    deprecated `ast.Index` check was dropped as upstream did.
+  - `rope/base/pyobjectsdef.py`: the fork's `_Nonlocal` remains (it binds only
+    when an enclosing function binds the name) and upstream's `_TypeAlias`
+    traversal is kept with the fork's line-number fix.
+  - `rope/base/evaluate.py`: the fork's full `_Subscript` remains; upstream's
+    starred-comprehension inference was adopted.
+  - `pyproject.toml`: the fork's Python 3.13-only packaging remains and the
+    duplicated `license` key introduced by the upstream move was removed.
+- Benchmark on 2026-12-28 (stdlib corpus: 558 files; FLEXT corpus: 766 files
+  from `flext-infra/src`), run with `python -W error bench/bench_rope.py` on
+  both `dc-use` at `d9614f1e` and the merged tree: both exited 0 with zero
+  scenario aborts; the FLEXT corpus reported the same 40 pre-existing name
+  resolution errors on both sides. Host load made the wall-clock medians vary
+  by several times between runs, so the median times are recorded in
+  `bench/.scratch` and do not show a regression.
 - Rename gate, run on 2026-12-25 with 1.15.2+dc.14:
   `python -W error bench/bench_rope.py --corpus stdlib` returned 0, and
   `rename_email` and `rename_all` reported zero errors. The corpus was the
@@ -69,6 +113,19 @@ Merged: [#906](https://github.com/python-rope/rope/pull/906),
 [#920](https://github.com/python-rope/rope/pull/920), and
 [#938](https://github.com/python-rope/rope/pull/938) were closed; any upstream
 follow-up should be split by behavior for review.
+
+The fork's staging PRs for the open upstream proposals were closed on
+2026-12-28 because their behavior already lives in `dc-use`:
+[#75](https://github.com/marlon-costa-dc/rope/pull/75) (`#964`, merged as
+`c5ca54cb` via #40), [#76](https://github.com/marlon-costa-dc/rope/pull/76)
+(`#963`, implemented in `129ea774`, `b967e094`, `176f1d15`),
+[#77](https://github.com/marlon-costa-dc/rope/pull/77) (`#962`, implemented in
+`087cef48`, `9160a114`), [#78](https://github.com/marlon-costa-dc/rope/pull/78)
+(`#911`, merged as `aafe2e93`), [#79](https://github.com/marlon-costa-dc/rope/pull/79)
+(`#910`, merged as `de87c1f2`), [#80](https://github.com/marlon-costa-dc/rope/pull/80)
+(`#909`, merged as `8e083fcf`), and
+[#139](https://github.com/marlon-costa-dc/rope/pull/139) (its branch has the same
+tree as `dc-use`; the bench fix is `43ab06aa`, merged via #98).
 
 Open with the maintainers:
 

@@ -1,6 +1,6 @@
 import re
 
-from rope.base import ast, builtins, evaluate, pyobjects
+from rope.base import ast, builtins, evaluate, pynames, pyobjects
 from rope.refactor import occurrences, patchedast
 
 #: The constraints of the default wildcard that compare with a project object
@@ -219,9 +219,12 @@ def evaluate_constraint(project, code):
     """Return the `PyName` that the dotted name `code` refers to
 
     `code` starts with a module of the project or with ``__builtin__``.  The
-    result is `None` when `code` names only a module.
+    result is `None` when `code` names only a module.  A `PyDefinedObject` is
+    taken directly, so a class defined outside the project can be looked up.
 
     """
+    if isinstance(code, pyobjects.PyDefinedObject):
+        return pynames.DefinedName(code)
     attributes = code.split(".")
     pyname = None
     if attributes[0] in ("__builtin__", "__builtins__"):

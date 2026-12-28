@@ -45,7 +45,7 @@ class _BadAccessFinder(ast.RopeNodeVisitor):
         self.errors = []
 
     def _Name(self, node):
-        if isinstance(node.ctx, (ast.Store, ast.Param)):
+        if isinstance(node.ctx, ast.Store):
             return
         scope = (
             self.pymodule.get_source_binding_index().context_for_node(node).environment

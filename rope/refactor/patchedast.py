@@ -4,12 +4,16 @@ import io
 import numbers
 import re
 import tokenize
+import unicodedata
 import warnings
 from itertools import chain
 
 from rope.base import ast, codeanalyze, exceptions
 
 COMMA_IN_WITH_PATTERN = re.compile(r"\(.*?\)|(,)")
+# A run of characters that can make up a name: ASCII letters, digits and
+# underscores, and any non-ASCII character.
+NAME_PATTERN = re.compile(r"[\w\u0080-\U0010ffff]+")
 
 
 def get_patched_ast(source, sorted_children=False):
@@ -631,8 +635,12 @@ class _PatchingASTWalker:
         self._handle(node, children)
 
     def _DictComp(self, node):
-        children = ["{", *[node.key, ":", node.value], *node.generators, "}"]
-        self._handle(node, children)
+        if node.value is None:
+            # Python 3.15 stores the unpacked mapping in key, without a value.
+            item = ["**", node.key]
+        else:
+            item = [node.key, ":", node.value]
+        self._handle(node, ["{", *item, *node.generators, "}"])
 
     def _Module(self, node):
         self._handle(node, list(node.body), eat_spaces=True)
@@ -915,22 +923,37 @@ class _Source:
     def consume(self, token, skip_comment=True):
         try:
             while True:
-                new_offset = self.source.index(token, self.offset)
-                if not skip_comment:
-                    break
-                here = self._enclosing_literal(self.offset)
-                there = self._enclosing_literal(new_offset)
-                if there is None or there == here:
-                    break
-                # The match is buried in a literal the walker is not
-                # itself working inside.  Resume past that literal.
-                self.offset = there[1]
+                new_offset, end = self._find_token(token)
+                if skip_comment:
+                    here = self._enclosing_literal(self.offset)
+                    there = self._enclosing_literal(new_offset)
+                    if there is not None and (there[2] or there != here):
+                        # The match is buried in a comment or in a literal
+                        # the walker is not itself working inside.  Resume
+                        # past it.
+                        self.offset = there[1]
+                        continue
+                break
         except (ValueError, TypeError):
             raise MismatchedTokenError(
                 f"Token <{token}> at {self._get_location()} cannot be matched"
             )
-        self.offset = new_offset + len(token)
+        self.offset = end
         return (new_offset, self.offset)
+
+    def _find_token(self, token):
+        start = self.source.find(token, self.offset)
+        # Python keeps names in NFKC form, so a name written with, say, the
+        # micro sign or fullwidth letters is spelled differently in the AST.
+        if token.isidentifier():
+            stop = len(self.source) if start == -1 else start
+            if not self.source[self.offset : stop].isascii():
+                for match in NAME_PATTERN.finditer(self.source, self.offset, stop):
+                    if unicodedata.normalize("NFKC", match.group()) == token:
+                        return match.span()
+        if start == -1:
+            raise ValueError(f"{token!r} not found")
+        return start, start + len(token)
 
     def consume_joined_string(self, token):
         new_offset = self.source.index(token, self.offset)

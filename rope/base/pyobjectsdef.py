@@ -643,9 +643,14 @@ class PyModule(pyobjects.PyModule):
                     source_bytes = source_code
             ast_node = ast.parse(source_bytes, filename=filename)
         except SyntaxError as e:
-            raise exceptions.ModuleSyntaxError(filename, e.lineno, e.msg)
+            # tokenize.detect_encoding() raises SyntaxError without a
+            # line number, and ast.parse() reports encoding errors on
+            # line 0; the coding declaration is at the top of the file.
+            raise exceptions.ModuleSyntaxError(filename, e.lineno or 1, e.msg)
         except UnicodeDecodeError as e:
             raise exceptions.ModuleSyntaxError(filename, 1, "%s" % (e.reason))
+        except LookupError as e:
+            raise exceptions.ModuleSyntaxError(filename, 1, str(e)) from e
         return source_code, ast_node
 
     def _get_structural_attributes(self):
@@ -1509,7 +1514,9 @@ class _ScopeVisitor(_ExpressionVisitor):
         # The enclosing function already owns these bindings. Let normal
         # lexical lookup reach it, including across a class scope.
         for name in node.names:
-            self.external_names[name] = self._find_nonlocal(name)
+            pyname = self._find_nonlocal(name)
+            if pyname is not None:
+                self.external_names[name] = pyname
 
     def _find_nonlocal(self, name):
         """Return the binding of `name` in the nearest function that has it"""
