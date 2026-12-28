@@ -35,7 +35,12 @@ class BadIdentifierError(RopeError):
 
 
 class InconsistentHierarchyError(RopeError):
-    """The class hierarchy has no method resolution order"""
+    """A class hierarchy has no method resolution order
+
+    Python refuses to create such a class: its bases are cyclic,
+    repeated, or cannot be merged by the C3 linearization.
+
+    """
 
 
 class ModuleSyntaxError(RopeError):
