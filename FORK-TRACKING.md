@@ -40,9 +40,11 @@ Open follow-ups for the `marlon-costa-dc/rope` fork. Update this file whenever a
   1.16.0) on 2026-12-01 (lane `sync/upstream-1.16.0-20261201`), then
   `3ca750b8` on 2026-12-11 (merge commit `92917598` of the fork). The fork
   version is 1.16.0+dc.15.
-- The 2026-12-28 upstream merge resolved conflicts in 19 files. The fork's
-  code kept precedence wherever both sides fixed the same behavior, and
-  upstream's new behavior was adopted:
+- The 2026-12-28 upstream merge resolved conflicts in 19 files and was then
+  merged `--no-ff` with the current `dc-use` tip (`fd2b8dd7`, which included
+  the staging PRs #76, #77, #79 and #139). The fork's code kept precedence
+  wherever both sides fixed the same behavior, and upstream's new behavior
+  was adopted:
   - `rope/base/simplify.py`: the fork's `_blank_interpolated_literal_brackets`
     was retired; upstream's `_analysis_regions` now skips literal brackets in
     templates, and the fork's form-feed replacement is kept.
@@ -114,18 +116,26 @@ Merged: [#906](https://github.com/python-rope/rope/pull/906),
 [#938](https://github.com/python-rope/rope/pull/938) were closed; any upstream
 follow-up should be split by behavior for review.
 
-The fork's staging PRs for the open upstream proposals were closed on
-2026-12-28 because their behavior already lives in `dc-use`:
-[#75](https://github.com/marlon-costa-dc/rope/pull/75) (`#964`, merged as
-`c5ca54cb` via #40), [#76](https://github.com/marlon-costa-dc/rope/pull/76)
-(`#963`, implemented in `129ea774`, `b967e094`, `176f1d15`),
-[#77](https://github.com/marlon-costa-dc/rope/pull/77) (`#962`, implemented in
-`087cef48`, `9160a114`), [#78](https://github.com/marlon-costa-dc/rope/pull/78)
-(`#911`, merged as `aafe2e93`), [#79](https://github.com/marlon-costa-dc/rope/pull/79)
-(`#910`, merged as `de87c1f2`), [#80](https://github.com/marlon-costa-dc/rope/pull/80)
-(`#909`, merged as `8e083fcf`), and
-[#139](https://github.com/marlon-costa-dc/rope/pull/139) (its branch has the same
-tree as `dc-use`; the bench fix is `43ab06aa`, merged via #98).
+The fork's staging PRs for the open upstream proposals were resolved on
+2026-12-28:
+[#75](https://github.com/marlon-costa-dc/rope/pull/75) (`#964`) was closed
+(the behavior is in `dc-use` since `c5ca54cb`, merged via #40),
+[#78](https://github.com/marlon-costa-dc/rope/pull/78) (`#911`) was closed
+(merged as `aafe2e93`),
+[#80](https://github.com/marlon-costa-dc/rope/pull/80) (`#909`) was closed
+(merged as `8e083fcf`),
+[#139](https://github.com/marlon-costa-dc/rope/pull/139) was merged (its branch
+has the same tree as `dc-use`; the bench fix is `43ab06aa`, merged via #98),
+and [#76](https://github.com/marlon-costa-dc/rope/pull/76) (`#963`),
+[#77](https://github.com/marlon-costa-dc/rope/pull/77) (`#962`), and
+[#79](https://github.com/marlon-costa-dc/rope/pull/79) (`#910`) were merged into
+`dc-use` as `38d56da3`, `e7921faa` and `fd2b8dd7`. Their fork implementations
+already existed in `dc-use` (`129ea774`, `b967e094`, `176f1d15`; `087cef48`,
+`9160a114`; `de87c1f2`); the merge of the upstream sync into that tip dropped
+the duplicated code they brought back (the second TYPE_CHECKING inference
+path, the second super-attribute helper, and the shadowing `Project` module
+lookup overrides) and kept their new tests adapted to the fork's stricter
+unknown result.
 
 Open with the maintainers:
 

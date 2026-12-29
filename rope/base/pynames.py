@@ -73,9 +73,6 @@ class AssignmentValue:
         The levels for for `a` is ``[0]``, for `b` is ``[1, 0]`` and for
         `c` is ``[1, 1]``.
 
-        `orelse_tests` holds the tests of the ``if`` statements whose
-        ``else`` branch contains this assignment.
-
         """
         self.ast_node = ast_node
         if levels is None:
