@@ -99,22 +99,26 @@ Open follow-ups for the `marlon-costa-dc/rope` fork. Update this file whenever a
 
 ## Fork CI execution
 
-<!-- Revision 2026-12-13.1 · Marlon Costa <marlon.costa@datacosmos.com.br> · Datacosmos -->
+<!-- Revision 2026-12-29.1 · Marlon Costa <marlon.costa@datacosmos.com.br> · Datacosmos -->
 
-- PRs and pushes to `dc-use` run `native-contract`, including `make setup`,
-  `make check`, `make docs`, `make build` and `make test`. Black runs through
-  the declared pre-commit hook. The native test suite retains coverage.
-- The cross-platform workflow runs Windows and macOS tests for PR changes
-  to platform-sensitive paths declared in `compatibility.yml`. Packaging,
-  benchmark, filesystem, process and autoimport owners are included.
-  New platform-sensitive owners must be added to that path list.
-- Run **Cross-platform compatibility** manually on the desired branch for
-  the complete Linux, Windows and macOS matrix with signed Codecov upload.
-  These extra jobs do not repeat on integration pushes.
-- The standalone Black workflow is available manually. CodeQL and package
-  publication keep their existing triggers and checks.
-- PR checklist validation reads the event payload without checkout or token
-  permissions. Its existing ignore-task-list markers remain supported.
+- GitHub Actions is disabled for this repository
+  (`repos/marlon-costa-dc/rope/actions/permissions` returns
+  `{"enabled":false}`). No GitHub workflow runs on pull requests or pushes
+  and no GitHub status check is required for a merge. The workflow files
+  stay in the repository as history, but they are not a gate.
+- `ai-hub forge-governance --project marlon-costa-dc/rope --check` reports
+  `repository ok` for `project_profile: third_party_fork`, with no rulesets,
+  no required status checks and no changes to apply. The fork follows the
+  ai-hub forge governance for third-party forks: Actions disabled and no
+  blocking workflow checks.
+- Validation before merging is local and recorded in the pull request:
+  `make check`, `make docs`, `make build`, the complete `make test` suite,
+  and `python -W error bench/bench_rope.py --corpus stdlib` / `--corpus flext`
+  when behavior can affect performance. Black and isort run through the
+  declared pre-commit hooks.
+- The `native-contract`, `Cross-platform compatibility`, standalone Black,
+  CodeQL, package publication and PR checklist workflow files remain
+  unchanged as historical definitions.
 
 ## Upstream contributions
 
