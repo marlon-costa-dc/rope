@@ -328,6 +328,6 @@ class _SOAAssignVisitor(nameanalyze._NodeNameCollector):
     def _added(self, node, levels):
         if isinstance(node, rope.base.ast.Attribute) or (
             isinstance(node, rope.base.ast.Subscript)
-            and isinstance(node.slice, (rope.base.ast.Index, rope.base.ast.expr))
+            and isinstance(node.slice, rope.base.ast.expr)
         ):
             self.nodes.append((node, levels))

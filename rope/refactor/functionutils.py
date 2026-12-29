@@ -315,8 +315,11 @@ class _FunctionCallParser(_BaseFunctionParser):
             args.append(arg_value)
         kwargs = []
         for kw in self.ast.keywords:
+            if kw.arg is None:
+                raise exceptions.RefactoringError(
+                    "Cannot determine argument names from keyword unpacking."
+                )
             kw_value = self._get_source_range(kw.value)
-            assert kw.arg
             kwargs.append((kw.arg, kw_value))
         if self.is_called_as_a_method():
             instance = self.call[: self.call.rindex(".", 0, self.first_parens)]

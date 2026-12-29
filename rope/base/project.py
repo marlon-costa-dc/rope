@@ -8,6 +8,7 @@ import sysconfig
 import types
 import warnings
 from abc import ABC, abstractmethod
+from collections.abc import Iterable
 from contextlib import ExitStack
 from typing import TYPE_CHECKING, Any, Optional
 
@@ -588,7 +589,9 @@ def _realpath(path: str) -> str:
     return os.path.realpath(os.path.abspath(os.path.expanduser(path)))
 
 
-def _find_module_in_folders(folders, modname):
+def _find_module_in_folders(
+    folders: Iterable[Folder], modname: str
+) -> Optional[Resource]:
     for name in modname.split("."):
         namespaces = []
         for folder in folders:
