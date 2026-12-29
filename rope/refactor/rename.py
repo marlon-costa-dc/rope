@@ -16,7 +16,7 @@ from rope.base import (
     worder,
 )
 from rope.base.change import ChangeContents, ChangeSet, MoveResource
-from rope.refactor import occurrences
+from rope.refactor import occurrences, sourceutils
 
 
 class Rename:
@@ -472,8 +472,13 @@ def rename_in_module(
     reads=True,
     writes=True,
     preserve_imports=None,
+    is_expression=False,
 ):
     """Returns the changed source or `None` if there is no changes
+
+    If `is_expression` is true, `new_name` is the source of an
+    expression.  It's put in parentheses where the surrounding code would
+    otherwise regroup it.
 
     `preserve_imports` holds the offsets of the imported names whose
     declarations keep the old name.
@@ -498,7 +503,12 @@ def rename_in_module(
         if region is None or region[0] <= start < region[1]:
             name = occurrence.get_import_name()
             if name is None or (replace_primary and name.pyname is name.bound):
-                change_collector.add_change(start, end, new_name)
+                replacement = new_name
+                if is_expression:
+                    replacement = sourceutils.group_expression(
+                        source_code, start, end, new_name
+                    )
+                change_collector.add_change(start, end, replacement)
                 continue
             if preserved_imports is None:
                 preserved_imports = frozenset(preserve_imports or ())

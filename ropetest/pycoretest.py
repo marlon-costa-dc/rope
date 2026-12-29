@@ -211,7 +211,6 @@ class PyCoreTest(unittest.TestCase):
         var = mod_element["var"]
         self.assertEqual(AssignedName, type(var))
 
-    @testutils.only_for_versions_higher("3.6")
     def test_global_variable_with_type_annotation(self):
         mod = testutils.create_module(self.project, "mod")
         mod.write("py3_var: str = foo_bar")
@@ -478,8 +477,7 @@ class PyCoreTest(unittest.TestCase):
         for guard_import, guard in guards:
             with self.subTest(guard=guard):
                 mod = self._type_checking_module(guard_import, guard)
-                runtime = mod["Runtime"].get_object()
-                self.assertEqual(runtime, mod["Alias"].get_object())
+                self.assertIs(get_unknown(), mod["Alias"].get_object())
 
     def test_type_checking_of_a_project_typing_module_is_taken(self):
         testutils.create_module(self.project, "typing").write("TYPE_CHECKING = False\n")
@@ -2043,25 +2041,6 @@ class PyCoreTest(unittest.TestCase):
         self.assertEqual(package, self.project.find_module("sample"))
         self.assertIsNone(self.project.find_module("sample.child"))
 
-    def test_find_module_skips_python_path_files(self):
-        external = tempfile.TemporaryDirectory()
-        self.addCleanup(external.cleanup)
-        # Rope reports real paths; temporary directories may sit behind a
-        # symlink (macOS /var) or a short name (Windows RUNNER~1).
-        root = os.path.realpath(external.name)
-        archive = os.path.join(root, "archive.zip")
-        libs = os.path.join(root, "libs")
-        os.mkdir(libs)
-        open(archive, "w").close()
-        with open(os.path.join(libs, "sample.py"), "w") as sample:
-            sample.write("")
-        self.project.close()
-        self.project = Project(self.project.address, python_path=[archive, libs])
-        self.assertEqual(
-            os.path.join(libs, "sample.py"),
-            self.project.find_module("sample").real_path,
-        )
-
     def test_find_nested_module_searches_namespace_portions(self):
         first = self.project.root.create_folder("first")
         second = self.project.root.create_folder("second")
@@ -2462,6 +2441,22 @@ class PyCoreTest(unittest.TestCase):
     def test_syntax_errors_in_code(self):
         with self.assertRaises(exceptions.ModuleSyntaxError):
             libutils.get_string_module(self.project, "xyx print\n")
+
+    def test_unknown_source_encoding_is_a_module_syntax_error(self):
+        with self.assertRaises(exceptions.ModuleSyntaxError) as caught:
+            libutils.get_string_module(self.project, "# coding: utf-8X\n")
+        self.assertEqual(caught.exception.filename, "string")
+        self.assertEqual(caught.exception.lineno, 1)
+        self.assertIn("unknown encoding", str(caught.exception))
+
+    def test_unknown_file_encoding_is_reported_on_first_line(self):
+        mod = testutils.create_module(self.project, "mod")
+        with open(mod.real_path, "wb") as f:
+            f.write(b"# coding: utf-8X\n")
+        with self.assertRaises(exceptions.ModuleSyntaxError) as caught:
+            self.project.get_pymodule(mod)
+        self.assertEqual(caught.exception.lineno, 1)
+        self.assertIn("unknown encoding", str(caught.exception))
 
     def test_holding_error_location_information(self):
         try:

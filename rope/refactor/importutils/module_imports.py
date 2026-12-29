@@ -571,16 +571,30 @@ class _UnboundNameFinder(ast.RopeNodeVisitor):
             if argument is not None:
                 self._visit_annotation(argument.annotation)
         self._visit_annotation(node.returns)
+        self._visit_type_params(node)
         self._visit_child_scope(node)
 
     _AsyncFunctionDef = _FunctionDef
 
     def _ClassDef(self, node):
+        self._visit_type_params(node)
         self._visit_child_scope(node)
 
     def _AnnAssign(self, node):
         self._visit_annotation(node.annotation)
         self.generic_visit(node)
+
+    def _TypeAlias(self, node):
+        self._visit_type_params(node)
+        self._visit_annotation(node.value)
+        self.generic_visit(node)
+
+    def _visit_type_params(self, node):
+        # PEP 695 bounds, constraints and (PEP 696) defaults are
+        # annotation expressions, so they may be quoted, too.
+        for type_param in getattr(node, "type_params", []):
+            self._visit_annotation(getattr(type_param, "bound", None))
+            self._visit_annotation(getattr(type_param, "default_value", None))
 
     def _visit_annotation(self, node, environment=None):
         if node is None:
@@ -680,6 +694,9 @@ class _LocalUnboundNameFinder(_UnboundNameFinder):
         name = primary.split(".")[0]
         if propagated:
             names = self.pyobject.get_scope().get_propagated_names()
+        elif self.pyobject.get_scope().get_kind() == "Class":
+            # Inherited attributes are not visible as bare names in a class body.
+            names = self.pyobject.get_scope().get_defined_names()
         else:
             names = self.pyobject.get_scope().get_names()
         return name in names or self.parent.is_bound(name, propagated=True)

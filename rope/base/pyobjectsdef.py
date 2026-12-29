@@ -450,10 +450,7 @@ class PyClass(pyobjects.PyClass):
                 result.update(base.get_attributes())
             return result
         for ancestor in reversed(mro[1:]):
-            if isinstance(ancestor, pyobjects.PyClass):
-                result.update(ancestor._get_structural_attributes())
-            else:
-                result.update(ancestor.get_attributes())
+            result.update(ancestor._get_own_attributes())
         return result
 
     def _get_own_attributes(self):
@@ -646,9 +643,14 @@ class PyModule(pyobjects.PyModule):
                     source_bytes = source_code
             ast_node = ast.parse(source_bytes, filename=filename)
         except SyntaxError as e:
-            raise exceptions.ModuleSyntaxError(filename, e.lineno, e.msg)
+            # tokenize.detect_encoding() raises SyntaxError without a
+            # line number, and ast.parse() reports encoding errors on
+            # line 0; the coding declaration is at the top of the file.
+            raise exceptions.ModuleSyntaxError(filename, e.lineno or 1, e.msg)
         except UnicodeDecodeError as e:
             raise exceptions.ModuleSyntaxError(filename, 1, "%s" % (e.reason))
+        except LookupError as e:
+            raise exceptions.ModuleSyntaxError(filename, 1, str(e)) from e
         return source_code, ast_node
 
     def _get_structural_attributes(self):
@@ -1273,7 +1275,6 @@ class _ScopeVisitor(_ExpressionVisitor):
         self.external_names = {}
         self.names = {}
         self.defineds = []
-        self.orelse_tests = []
 
     def get_module(self):
         if self.owner_object is not None:
@@ -1391,15 +1392,6 @@ class _ScopeVisitor(_ExpressionVisitor):
     def _AsyncFor(self, node):
         return self._For(node)
 
-    def _If(self, node):
-        self.visit(node.test)
-        for child in node.body:
-            self.visit(child)
-        self.orelse_tests.append(node.test)
-        for child in node.orelse:
-            self.visit(child)
-        self.orelse_tests.pop()
-
     def _assigned(self, name, assignment):
         if name in self.external_names:
             self._assign_external(name, assignment)
@@ -1417,7 +1409,6 @@ class _ScopeVisitor(_ExpressionVisitor):
             pyname = replacement
         if isinstance(pyname, pynamesdef.AssignedName):
             if assignment is not None:
-                assignment.orelse_tests = tuple(self.orelse_tests)
                 pyname.assignments.append(assignment)
                 if pyname.pre_assignment_binding is not None and self._always_assigns(
                     self.owner_object.get_ast().body, assignment.ast_node
@@ -1523,7 +1514,9 @@ class _ScopeVisitor(_ExpressionVisitor):
         # The enclosing function already owns these bindings. Let normal
         # lexical lookup reach it, including across a class scope.
         for name in node.names:
-            self.external_names[name] = self._find_nonlocal(name)
+            pyname = self._find_nonlocal(name)
+            if pyname is not None:
+                self.external_names[name] = pyname
 
     def _find_nonlocal(self, name):
         """Return the binding of `name` in the nearest function that has it"""

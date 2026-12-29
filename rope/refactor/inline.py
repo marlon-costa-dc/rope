@@ -321,7 +321,7 @@ class InlineVariable(_Inliner):
         for resource in check_resources:
             self._check_deferred_annotation_references(resource, remove, only_current)
         if remove and self.resource in resources:
-            self._check_initializer_removal(resources, only_current)
+            self._check_initializer_removal(resources, only_current, docs)
         changes = ChangeSet("Inline variable <%s>" % self.name)
         jobset = task_handle.create_jobset("Calculating changes", len(resources))
 
@@ -563,7 +563,7 @@ class InlineVariable(_Inliner):
                     "Cannot inline a variable referenced in a deferred annotation."
                 )
 
-    def _check_initializer_removal(self, resources, only_current):
+    def _check_initializer_removal(self, resources, only_current, docs=False):
         initializer = self.pyname.assignments[0].ast_node
         statement = next(
             (
@@ -598,7 +598,7 @@ class InlineVariable(_Inliner):
                 "Cannot discard an initializer name that may be unbound."
             )
         finder = occurrences.create_finder(
-            self.project, self.name, self.pyname, imports=False
+            self.project, self.name, self.pyname, imports=False, docs=docs
         )
         has_reads = False
         for resource in self.project.get_python_files():
@@ -669,7 +669,11 @@ class InlineVariable(_Inliner):
         finder = occurrences.Finder(self.project, self.name, filters=filters)
         _check_lambda_occurrences(finder, self.project.get_pymodule(resource))
         changed = rename.rename_in_module(
-            finder, self.imported, resource=resource, replace_primary=True
+            finder,
+            self.imported,
+            resource=resource,
+            replace_primary=True,
+            is_expression=True,
         )
         if remove:
             # An importing module without value reads still needs its import
@@ -733,6 +737,79 @@ class InlineParameter(_Inliner):
 
 def _join_lines(lines: List[str]) -> str:
     return "\n".join(lines)
+
+
+_COMPREHENSIONS = (ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)
+
+
+def _assigned_names_in_body(tree: ast.AST) -> tuple[set[str], set[str]]:
+    """Find ordinary assignments and walrus targets in the enclosing scope.
+
+    Rope's scope analysis alone misses augmented assignments and deletes.
+    Defaults, decorators and class bases run here, unlike nested bodies.
+    """
+    names: set[str] = set()
+    walrus_names: set[str] = set()
+
+    def visit(node, in_comprehension=False):
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            names.add(node.name)
+            for dec in node.decorator_list:
+                visit(dec)
+            if isinstance(node, ast.ClassDef):
+                for expr in node.bases + node.keywords:
+                    visit(expr)
+                return
+        if isinstance(node, (ast.Lambda, ast.FunctionDef, ast.AsyncFunctionDef)):
+            for default in node.args.defaults + node.args.kw_defaults:
+                if default is not None:
+                    visit(default, in_comprehension)
+            return
+        if isinstance(node, _COMPREHENSIONS):
+            in_comprehension = True
+        if isinstance(node, ast.NamedExpr):
+            # Walrus targets belong to the enclosing function, unlike loop variables.
+            walrus_names.add(node.target.id)
+            visit(node.value, in_comprehension)
+            return
+        if isinstance(node, ast.Name) and isinstance(node.ctx, (ast.Store, ast.Del)):
+            if not in_comprehension:
+                names.add(node.id)
+        elif isinstance(node, ast.ExceptHandler) and node.name:
+            names.add(node.name)
+        elif isinstance(node, (ast.Import, ast.ImportFrom)):
+            for alias in node.names:
+                names.add(alias.asname or alias.name.split(".")[0])
+        elif isinstance(node, (ast.MatchAs, ast.MatchStar)) and node.name:
+            names.add(node.name)
+        elif isinstance(node, ast.MatchMapping) and node.rest:
+            names.add(node.rest)
+        for child in ast.iter_child_nodes(node):
+            visit(child, in_comprehension)
+
+    visit(tree)
+    return names, walrus_names
+
+
+def _comprehension_bindings(scope, name):
+    """Include Rope's separate binding for a walrus, never a loop target."""
+    for child in scope.get_scopes():
+        node = child.pyobject.get_ast()
+        if not isinstance(node, _COMPREHENSIONS):
+            continue
+        _, targets = _assigned_names_in_body(node)
+        if name in targets:
+            yield child[name]
+            yield from _comprehension_bindings(child, name)
+
+
+def _referenced_names(expr: str) -> set[str]:
+    """Return identifier names referenced in an argument expression."""
+    try:
+        tree = ast.parse(expr)
+    except SyntaxError:
+        return set()
+    return {node.id for node in ast.walk(tree) if isinstance(node, ast.Name)}
 
 
 class _ComplexExpressionVisitor:
@@ -801,9 +878,7 @@ class _DefinitionGenerator:
             host_vars = []
         return self._calculate_definition(primary, pyname, call, host_vars, returns)
 
-    def _calculate_header(self, primary, pyname, call):
-        # A header is created which initializes parameters
-        # to the values passed to the function.
+    def _get_param_values(self, primary, pyname, call):
         call_info = functionutils.CallInfo.read(
             primary, pyname, self.definition_info, call
         )
@@ -814,46 +889,101 @@ class _DefinitionGenerator:
             raise exceptions.RefactoringError(
                 "Cannot inline a positional-only parameter passed as a keyword."
             )
-        paramdict = self.definition_params
+        if call_info.args_arg is not None or any(
+            arg.startswith("*") for arg in call_info.args
+        ):
+            raise exceptions.RefactoringError(
+                "Cannot inline calls with positional argument unpacking."
+            )
+        paramdict = self.definition_params.copy()
         mapping = functionutils.ArgumentMapping(self.definition_info, call_info)
         for param_name, value in mapping.param_dict.items():
             paramdict[param_name] = value
-        header = ""
-        to_be_inlined = []
-        for name, value in paramdict.items():
-            if name != value and value is not None:
-                header += name + " = " + value.replace("\n", " ") + "\n"
-                to_be_inlined.append(name)
-        return header, to_be_inlined
+        return paramdict
 
     def _calculate_definition(self, primary, pyname, call, host_vars, returns):
-        header, to_be_inlined = self._calculate_header(primary, pyname, call)
-
-        source = header + self.body
-        mod = libutils.get_string_module(self.project, source)
-        name_dict = mod.get_scope().get_names()
-        all_names = [
+        paramdict = self._get_param_values(primary, pyname, call)
+        body = self.body
+        body_mod = libutils.get_string_module(self.project, body, self.resource)
+        name_dict = body_mod.get_scope().get_names()
+        body_locals = [
             x
             for x in name_dict
             if not isinstance(name_dict[x], rope.base.builtins.BuiltinName)
         ]
+        assigned_names, walrus_names = _assigned_names_in_body(body_mod.get_ast())
+        reassigned_names = set(body_locals) | assigned_names | walrus_names
 
-        # If there is a name conflict, all variable names
-        # inside the inlined function are renamed
-        if set(all_names).intersection(set(host_vars)):
+        active_params = [
+            name
+            for name, value in paramdict.items()
+            if value is not None and (name != value or name in reassigned_names)
+        ]
+        # A comprehension can introduce a local without a separate assignment.
+        extra_locals = sorted(walrus_names - paramdict.keys())
+        all_names = list(dict.fromkeys([*active_params, *body_locals, *extra_locals]))
+
+        arg_names = set()
+        for name in active_params:
+            arg_names |= _referenced_names(paramdict[name].replace("\n", " "))
+        conflict_vars = set(host_vars) | arg_names
+
+        # If there is a name conflict, all variable names inside the inlined
+        # body are renamed without altering caller argument expressions.
+        prefix = ""
+        if set(all_names).intersection(conflict_vars):
             prefix = next(_DefinitionGenerator.unique_prefix)
-            guest = libutils.get_string_module(self.project, source, self.resource)
-
-            to_be_inlined = [prefix + item for item in to_be_inlined]
+            dummy_header = "".join(
+                f"{name} = None\n" for name in [*paramdict, *extra_locals]
+            )
+            guest_source = dummy_header + body
+            guest = libutils.get_string_module(
+                self.project, guest_source, self.resource
+            )
+            region_start = len(dummy_header)
             for item in all_names:
-                pyname = guest[item]
+                item_pyname = guest[item]
+                # Keyword argument names in calls refer to parameters
+                # of the callee, not to the variables being renamed.
                 occurrence_finder = occurrences.create_finder(
-                    self.project, item, pyname
+                    self.project, item, item_pyname, keywords=False
                 )
-                source = rename.rename_in_module(
-                    occurrence_finder, prefix + item, pymodule=guest
+                if item in walrus_names:
+                    for binding in _comprehension_bindings(guest.get_scope(), item):
+                        occurrence_finder.filters.append(
+                            occurrences.PyNameFilter(binding)
+                        )
+                changed = rename.rename_in_module(
+                    occurrence_finder,
+                    prefix + item,
+                    pymodule=guest,
+                    region=(region_start, len(guest_source)),
                 )
-                guest = libutils.get_string_module(self.project, source, self.resource)
+                if changed is not None:
+                    guest_source = changed
+                    guest = libutils.get_string_module(
+                        self.project, guest_source, self.resource
+                    )
+            if walrus_names:
+                # Never leave a write to the caller behind if a nested scope hid it.
+                _, remaining = _assigned_names_in_body(guest.get_ast())
+                if walrus_names & remaining:
+                    raise exceptions.RefactoringError(
+                        "Cannot safely rename an assignment expression when inlining."
+                    )
+            body = guest_source[region_start:]
+
+        header = ""
+        to_be_inlined = []
+        for name in active_params:
+            target_name = prefix + name
+            value = paramdict[name].replace("\n", " ")
+            if target_name != value:
+                header += target_name + " = " + value + "\n"
+                if name not in reassigned_names:
+                    to_be_inlined.append(target_name)
+
+        source = header + body
 
         # parameters not reassigned inside the functions are now inlined.
         for name in to_be_inlined:
@@ -873,10 +1003,14 @@ class _DefinitionGenerator:
                     result.append(source[last_changed : match.start("return")])
                     if returns:
                         self._check_nothing_after_return(source, match.end("return"))
-                        beg_idx = match.end("return")
-                        returned = _join_lines(
-                            source[beg_idx : len(source)].lstrip().splitlines(),
+                        expression = source[match.end("return") :].lstrip()
+                        bare = re.fullmatch(
+                            r";?\s*(?P<comment>#.*)?", expression.rstrip()
                         )
+                        if bare is None:
+                            returned = _join_lines(expression.splitlines())
+                        elif bare["comment"]:
+                            result.append(bare["comment"] + "\n")
                         last_changed = len(source)
                     else:
                         current = match.end("return")
@@ -984,6 +1118,7 @@ class _InlineFunctionCallsForModuleHandle:
             name = returned
             if name is None:
                 name = "None"
+            name = sourceutils.group_expression(self.source, start, end_parens, name)
             change_collector.add_change(
                 line_end,
                 end,
@@ -1053,6 +1188,7 @@ def _inline_variable(
         replace_primary=True,
         writes=False,
         region=region,
+        is_expression=True,
     )
     return changed_source if changed_source is not None else pymodule.source_code
 
@@ -1185,7 +1321,12 @@ def _getvardef(pymodule, pyname):
         value_start, _ = patchedast.node_region(assignment.ast_node)
         separator = source.rfind("=", node_start, value_start)
         if separator != -1:
-            return source[separator + 1 : node_end].strip()
+            definition = source[separator + 1 : node_end].strip()
+            line_end = pymodule.lines.get_line_end(assignment_node.end_lineno)
+            trailing = source[node_end:line_end]
+            if trailing.lstrip().startswith("#"):
+                definition += "  " + trailing.strip()
+            return definition
 
     lines = pymodule.lines
     start, end = _assigned_lineno(pymodule, pyname)
@@ -1219,7 +1360,13 @@ def _rename_and_remove_assignment(finder, definition, pymodule, removal, region)
         if occurrence_start < remove_end and occurrence_end > remove_start:
             continue
         if region is None or region[0] <= occurrence_start < region[1]:
-            change_collector.add_change(occurrence_start, occurrence_end, definition)
+            change_collector.add_change(
+                occurrence_start,
+                occurrence_end,
+                sourceutils.group_expression(
+                    source, occurrence_start, occurrence_end, definition
+                ),
+            )
     change_collector.add_change(remove_start, remove_end, replacement)
     changed_source = change_collector.get_changed()
     return changed_source if changed_source is not None else source
