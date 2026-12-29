@@ -72,6 +72,62 @@ class MultiProjectRefactoringTest(unittest.TestCase):
                     self.mod2.read(),
                 )
 
+    def test_addpath_false_preserves_consumer_python_path(self):
+        self.mod1.write("var = 1\n")
+        self.mod2.write("import mod1\nvalue = mod1.var\n")
+        prefs = self.project2.get_prefs()
+        prefs.add("python_path", self.project1.address)
+        before = tuple(prefs.python_path)
+        refactor = multiproject.MultiProjectRefactoring(
+            rename.Rename, [self.project2], addpath=False
+        )
+        changes = refactor(self.project1, self.mod1, 1).get_all_changes("newvar")
+
+        self.assertEqual(before, tuple(prefs.python_path))
+        self.assertEqual("var = 1\n", self.mod1.read())
+        multiproject.perform(changes)
+        self.assertEqual("newvar = 1\n", self.mod1.read())
+        self.assertEqual("import mod1\nvalue = mod1.newvar\n", self.mod2.read())
+
+    def test_addpath_true_adds_producer_path(self):
+        self.mod1.write("var = 1\n")
+        self.mod2.write("import mod1\nvalue = mod1.var\n")
+        prefs = self.project2.get_prefs()
+        before = tuple(prefs.python_path)
+        refactor = multiproject.MultiProjectRefactoring(
+            rename.Rename, [self.project2], addpath=True
+        )
+        changes = refactor(self.project1, self.mod1, 1).get_all_changes("newvar")
+
+        self.assertEqual((*before, self.project1.address), tuple(prefs.python_path))
+        multiproject.perform(changes)
+        self.assertEqual("import mod1\nvalue = mod1.newvar\n", self.mod2.read())
+
+    def test_cross_project_rename_preserves_consumer_homonym(self):
+        self.mod1.write("var = 1\n")
+        self.mod2.write("import mod1\nvalue = mod1.var\n")
+        third = testutils.sample_project(foldername="testproject3")
+        self.addCleanup(testutils.remove_project, third)
+        sibling = third.root.create_file("mod1.py")
+        reader = third.root.create_file("reader.py")
+        sibling.write("var = 2\n")
+        reader.write("import mod1\nvalue = mod1.var\n")
+        refactor = multiproject.MultiProjectRefactoring(
+            rename.Rename, [self.project2, third]
+        )
+        changes = refactor(self.project1, self.mod1, 1).get_all_changes("newvar")
+
+        self.assertEqual(
+            [self.project1, self.project2, third], [project for project, _ in changes]
+        )
+        self.assertEqual("var = 1\n", self.mod1.read())
+        self.assertEqual("import mod1\nvalue = mod1.var\n", self.mod2.read())
+        multiproject.perform(changes)
+        self.assertEqual("newvar = 1\n", self.mod1.read())
+        self.assertEqual("import mod1\nvalue = mod1.newvar\n", self.mod2.read())
+        self.assertEqual("var = 2\n", sibling.read())
+        self.assertEqual("import mod1\nvalue = mod1.var\n", reader.read())
+
     def test_move(self):
         self.mod1.write(dedent("""\
             def a_func():
