@@ -77,9 +77,20 @@ Open follow-ups for the `marlon-costa-dc/rope` fork. Update this file whenever a
   from `flext-infra/src`), run with `python -W error bench/bench_rope.py` on
   both `dc-use` at `d9614f1e` and the merged tree: both exited 0 with zero
   scenario aborts; the FLEXT corpus reported the same 40 pre-existing name
-  resolution errors on both sides. Host load made the wall-clock medians vary
-  by several times between runs, so the median times are recorded in
-  `bench/.scratch` and do not show a regression.
+  resolution errors on both sides. Host load (`load5` between 5 and 22) made
+  the wall-clock medians vary by several times between runs (for example,
+  stdlib `parse120` 0.32-1.60 s and `analyze40` 13.8-40.5 s, FLEXT total
+  35.1-79.8 s), so the medians do not show a consistent regression or
+  speedup; the raw JSON files are in the session logs.
+- Validation against `flext-infra` with this version on 2026-12-28, using the
+  same `flext-infra` tree and bypassing its installed rope through
+  `PYTHONPATH=/home/marlonsc/rope`: `make lints` exited 0 with lint, pyrefly
+  and format all at 0 errors; `tests/unit/refactor`, the three rope-importing
+  codemod test files and `tests/unit/workspace/test_native_reference_epoch.py`
+  gave 581 passed and 5 failures, all five pytest-timeout (>20 s) under host
+  load, and all five passed when rerun alone (30.17 s). The `flext-infra` pin
+  is already `rope @ git+https://github.com/marlon-costa-dc/rope.git@dc-use`; its
+  lockfile picks the new commit on its next `make upg`.
 - Rename gate, run on 2026-12-25 with 1.15.2+dc.14:
   `python -W error bench/bench_rope.py --corpus stdlib` returned 0, and
   `rename_email` and `rename_all` reported zero errors. The corpus was the
