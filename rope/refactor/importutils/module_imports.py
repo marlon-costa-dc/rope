@@ -1,7 +1,12 @@
+import io
+import re
 from typing import List, Union
 
-from rope.base import ast, exceptions, pynames, pynamesdef, utils
+from rope.base import ast, exceptions, pynames, pynamesdef, pyobjects, utils
 from rope.refactor.importutils import actions, importinfo
+
+# PEP 263: only valid on the first two lines of a file
+_CODING_LINE = re.compile(r"[ \t\f]*#.*?coding[:=][ \t]*[-\w.]+")
 
 
 class ModuleImports:
@@ -25,8 +30,9 @@ class ModuleImports:
         return result
 
     def _get_unbound_names(self, defined_pyobject):
-        visitor = _GlobalUnboundNameFinder(self.pymodule, defined_pyobject)
-        visitor.visit(self.pymodule.get_ast())
+        source_module = defined_pyobject.get_module()
+        visitor = _GlobalUnboundNameFinder(source_module, defined_pyobject)
+        visitor.visit(source_module.get_ast())
         return visitor.unbound
 
     def _get_all_star_list(self, pymodule):
@@ -107,22 +113,46 @@ class ModuleImports:
             | {"__all__"}
         )
         visitor = actions.RemovingVisitor(
-            self.project, self._current_folder(), can_select
+            self.project, self._current_folder(), can_select, self.pymodule
         )
         for import_statement in self.imports:
             import_statement.accept(visitor)
 
     def get_used_imports(self, defined_pyobject):
         result = []
-        can_select = _OneTimeSelector(self._get_unbound_names(defined_pyobject))
+        can_select = _OneTimeSelector(self.get_used_names(defined_pyobject))
         visitor = actions.FilteringVisitor(
-            self.project, self._current_folder(), can_select
+            self.project, self._current_folder(), can_select, self.pymodule
         )
         for import_statement in self.imports:
             new_import = import_statement.accept(visitor)
             if new_import is not None and not new_import.is_empty():
                 result.append(new_import)
         return result
+
+    def get_used_names(self, defined_pyobject):
+        """Return lexical references and a module's declared export names."""
+        names = self._get_unbound_names(defined_pyobject)
+        from rope.base import evaluate
+        from rope.refactor import occurrences
+
+        module = defined_pyobject.get_module()
+        index = module.get_source_binding_index()
+        scope = defined_pyobject.get_scope()
+        for name, binding in module._get_structural_attributes().items():
+            if not isinstance(binding, (pynames.ImportedName, pynames.ImportedModule)):
+                continue
+            for reference in index.quoted_annotation_references(name):
+                line = module.lines.get_line_number(reference[0])
+                if scope.get_start() <= line <= scope.get_end():
+                    actual = evaluate.eval_str(reference[4].environment, name)
+                    if occurrences.same_pyname(binding, actual):
+                        names.add(name)
+                        break
+        if isinstance(defined_pyobject, pyobjects.AbstractModule):
+            # A package exports through its ``__init__`` module.
+            names |= self._get_all_star_list(defined_pyobject.get_module())
+        return names
 
     def get_changed_source(self):
         if not self.project.prefs.get("pull_imports_to_top") and not self.sorted:
@@ -146,9 +176,12 @@ class ModuleImports:
         result.extend(after_removing[first_non_blank:first_import])
         # Writing imports
         sorted_imports = sorted(imports, key=self._get_location)
+        if sorted_imports and result and not result[-1].endswith("\n"):
+            result[-1] += "\n"
         for stmt in sorted_imports:
             if stmt != sorted_imports[0]:
                 result.append("\n" * stmt.blank_lines)
+            result.extend(stmt.leading_comments)
             result.append(stmt.get_import_statement() + "\n")
         if sorted_imports and first_non_blank < len(after_removing):
             result.append("\n" * self.separating_lines)
@@ -170,31 +203,72 @@ class ModuleImports:
         else:
             return stmt.get_old_location()[0]
 
+    def _get_source_lines(self):
+        """Split at newlines only, as the parser numbers the lines"""
+        return io.StringIO(self.pymodule.source_code).readlines()
+
     def _remove_imports(self, imports):
-        lines = self.pymodule.source_code.splitlines(True)
+        lines = self._get_source_lines()
         after_removing = []
         first_import_line = self._first_import_line()
         last_index = 0
         for stmt in imports:
             start, end = stmt.get_old_location()
+            line = stmt.shared_line
+            kept = []
+            if line is not None:
+                if line.start_line <= last_index:
+                    continue
+                start = line.start_line
+                kept = line.get_other_lines()
             blank_lines = 0
-            if start != first_import_line:
-                blank_lines = _count_blank_lines(
-                    lines.__getitem__, start - 2, last_index - 1, -1
-                )
+            # On a shared line, the comments above belong to its first statement.
+            # A new import holds no line yet, so no comment belongs to it.
+            if start not in (first_import_line, end) and (
+                line is None or line.parts[0] is stmt
+            ):
+                # Comment lines directly above an import belong to it and
+                # move with it instead of being left behind in the body.
+                comment_start = start - 1
+                while comment_start - 1 >= last_index and lines[
+                    comment_start - 1
+                ].lstrip().startswith("#"):
+                    comment_start -= 1
+                stmt.leading_comments = lines[comment_start : start - 1]
+                # The blank lines stay when other statements stay behind
+                if not kept:
+                    blank_lines = _count_blank_lines(
+                        lines.__getitem__, comment_start - 1, last_index - 1, -1
+                    )
+                    if stmt.leading_comments:
+                        stmt.blank_lines = blank_lines
+                blank_lines += len(stmt.leading_comments)
             after_removing.extend(lines[last_index : start - 1 - blank_lines])
+            after_removing.extend(kept)
             last_index = end - 1
         after_removing.extend(lines[last_index:])
         return after_removing
 
     def _rewrite_imports(self, imports):
-        lines = self.pymodule.source_code.splitlines(True)
+        lines = self._get_source_lines()
         after_rewriting = []
         last_index = 0
         for stmt in imports:
             start, end = stmt.get_old_location()
+            line = stmt.shared_line
+            if line is not None:
+                if line.start_line <= last_index:
+                    continue
+                start = line.start_line
             after_rewriting.extend(lines[last_index : start - 1])
-            if not stmt.import_info.is_empty():
+            if after_rewriting and not after_rewriting[-1].endswith("\n"):
+                after_rewriting[-1] += "\n"
+            if line is not None:
+                if line.is_changed():
+                    after_rewriting.extend(line.get_new_lines())
+                else:
+                    after_rewriting.extend(lines[start - 1 : end - 1])
+            elif not stmt.import_info.is_empty():
                 after_rewriting.append(stmt.get_import_statement() + "\n")
             last_index = end - 1
         after_rewriting.extend(lines[last_index:])
@@ -223,11 +297,28 @@ class ModuleImports:
     def _get_new_import_lineno(self):
         if self.imports:
             return self.imports[-1].end_line
-        return 1
+        if self.pymodule.get_doc() is not None:
+            # Above the docstring, the import would turn it into a plain string
+            return self._line_after_docstring()
+        lines = self.pymodule.lines
+        result = 1
+        for lineno in range(1, min(2, lines.length()) + 1):
+            line = lines.get_line(lineno)
+            if _CODING_LINE.match(line) or (lineno == 1 and line.startswith("#!")):
+                result = lineno + 1
+            elif line.strip() and not line.lstrip().startswith("#"):
+                # Below code, a comment does not declare the encoding (PEP 263)
+                break
+        return result
+
+    def _line_after_docstring(self):
+        """The line after the docstring and the statements that share its line"""
+        end = self.pymodule.get_ast().body[0].end_lineno
+        return self.pymodule.logical_lines.logical_line_in(end)[1] + 1
 
     def filter_names(self, can_select):
         visitor = actions.RemovingVisitor(
-            self.project, self._current_folder(), can_select
+            self.project, self._current_folder(), can_select, self.pymodule
         )
         for import_statement in self.imports:
             import_statement.accept(visitor)
@@ -235,7 +326,7 @@ class ModuleImports:
     def expand_stars(self):
         can_select = _OneTimeSelector(self._get_unbound_names(self.pymodule))
         visitor = actions.ExpandStarsVisitor(
-            self.project, self._current_folder(), can_select
+            self.project, self._current_folder(), can_select, self.pymodule
         )
         for import_statement in self.imports:
             import_statement.accept(visitor)
@@ -247,8 +338,7 @@ class ModuleImports:
             for added_import in added_imports:
                 if added_import.accept(visitor):
                     import_stmt.empty_import()
-            else:
-                added_imports.append(import_stmt)
+            added_imports.append(import_stmt)
 
     def force_single_imports(self):
         """force a single import per statement"""
@@ -257,6 +347,8 @@ class ModuleImports:
             if import_info.is_empty() or import_stmt.readonly:
                 continue
             if len(import_info.names_and_aliases) > 1:
+                in_place = self._is_followed_by_code(import_stmt)
+                previous = import_stmt
                 for name_and_alias in import_info.names_and_aliases:
                     if hasattr(import_info, "module_name"):
                         new_import = importinfo.FromImport(
@@ -264,8 +356,32 @@ class ModuleImports:
                         )
                     else:
                         new_import = importinfo.NormalImport([name_and_alias])
-                    self.add_import(new_import)
+                    if in_place:
+                        previous = self._insert_import(previous, new_import)
+                    else:
+                        self.add_import(new_import)
                 import_stmt.empty_import()
+
+    def _is_followed_by_code(self, import_stmt):
+        """Whether other statements separate this import from the last one
+
+        They may use its names, so its replacements cannot go after them.
+        """
+        return import_stmt.shared_line is not None or any(
+            import_stmt.start_line < node.lineno < self.imports[-1].end_line
+            and not isinstance(node, (ast.Import, ast.ImportFrom))
+            for node in self.pymodule.get_ast().body
+        )
+
+    def _insert_import(self, previous, import_info):
+        """Add an import right after `previous`, on the same shared line if any"""
+        lineno = previous.end_line
+        new_stmt = importinfo.ImportStatement(import_info, lineno, lineno)
+        new_stmt.shared_line = line = previous.shared_line
+        self.imports.insert(self.imports.index(previous) + 1, new_stmt)
+        if line is not None:
+            line.parts.insert(line.parts.index(previous) + 1, new_stmt)
+        return new_stmt
 
     def get_relative_to_absolute_list(self):
         visitor = actions.RelativeToAbsoluteVisitor(
@@ -315,6 +431,9 @@ class ModuleImports:
         lineno = 0
         if self.pymodule.get_doc() is not None:
             lineno = 1
+            if len(nodes) > 1 and nodes[1].lineno == nodes[0].end_lineno:
+                # Nothing may go between the docstring and the line it shares
+                return self._line_after_docstring()
         if len(nodes) > lineno:
             if isinstance(nodes[lineno], ast.Import) or isinstance(
                 nodes[lineno], ast.ImportFrom
@@ -323,7 +442,7 @@ class ModuleImports:
             first_line = get_first_decorator_or_function_start_line(nodes[lineno])
             lineno = self.pymodule.logical_lines.logical_line_in(first_line)[0]
         else:
-            lineno = self.pymodule.lines.length()
+            lineno = len(self._get_source_lines()) + 1
 
         return lineno - _count_blank_lines(
             self.pymodule.lines.get_line, lineno - 1, 1, -1
@@ -373,12 +492,16 @@ class ModuleImports:
         return visitor.to_be_renamed
 
     def remove_pyname(self, pyname):
-        """Removes pyname when imported in ``from mod import x``"""
+        """Remove pyname when imported in ``from mod import x``.
+
+        Returns the names that were actually removed.
+        """
         visitor = actions.RemovePyNameVisitor(
             self.project, self.pymodule, pyname, self._current_folder()
         )
         for import_stmt in self.imports:
             import_stmt.accept(visitor)
+        return visitor.removed_names
 
 
 def get_first_decorator_or_function_start_line(node):
@@ -437,10 +560,70 @@ class _UnboundNameFinder(ast.RopeNodeVisitor):
             visitor.visit(child)
 
     def _FunctionDef(self, node):
+        # Signature annotations resolve outside the function's local scope.
+        arguments = node.args
+        for argument in (
+            arguments.posonlyargs
+            + arguments.args
+            + arguments.kwonlyargs
+            + [arguments.vararg, arguments.kwarg]
+        ):
+            if argument is not None:
+                self._visit_annotation(argument.annotation)
+        self._visit_annotation(node.returns)
+        self._visit_type_params(node)
         self._visit_child_scope(node)
 
+    _AsyncFunctionDef = _FunctionDef
+
     def _ClassDef(self, node):
+        self._visit_type_params(node)
         self._visit_child_scope(node)
+
+    def _AnnAssign(self, node):
+        self._visit_annotation(node.annotation)
+        self.generic_visit(node)
+
+    def _TypeAlias(self, node):
+        self._visit_type_params(node)
+        self._visit_annotation(node.value)
+        self.generic_visit(node)
+
+    def _visit_type_params(self, node):
+        # PEP 695 bounds, constraints and (PEP 696) defaults are
+        # annotation expressions, so they may be quoted, too.
+        for type_param in getattr(node, "type_params", []):
+            self._visit_annotation(getattr(type_param, "bound", None))
+            self._visit_annotation(getattr(type_param, "default_value", None))
+
+    def _visit_annotation(self, node, environment=None):
+        if node is None:
+            return
+        if isinstance(node, (ast.Name, ast.Attribute)):
+            self.visit(node)
+            return
+        index = self.pyobject.get_module().get_source_binding_index()
+        if environment is None:
+            environment = index.context_for_node(node).environment
+        if isinstance(node, ast.Constant) and isinstance(node.value, str):
+            try:
+                parsed = ast.parse(node.value, mode="eval").body
+            except SyntaxError:
+                return
+            for child in ast.walk(parsed):
+                if hasattr(child, "lineno"):
+                    child.lineno = node.lineno
+            self._visit_annotation(parsed, environment)
+        elif isinstance(node, ast.Subscript):
+            self.visit(node.value)
+            types, values = index.annotation_arguments(node, environment)
+            for argument in types:
+                self._visit_annotation(argument, environment)
+            for value in values:
+                self.visit(value)
+        else:
+            for child in ast.iter_child_nodes(node):
+                self._visit_annotation(child, environment)
 
     def _Name(self, node):
         if self._get_root()._is_node_interesting(node) and not self.is_bound(node.id):
@@ -511,6 +694,9 @@ class _LocalUnboundNameFinder(_UnboundNameFinder):
         name = primary.split(".")[0]
         if propagated:
             names = self.pyobject.get_scope().get_propagated_names()
+        elif self.pyobject.get_scope().get_kind() == "Class":
+            # Inherited attributes are not visible as bare names in a class body.
+            names = self.pyobject.get_scope().get_defined_names()
         else:
             names = self.pyobject.get_scope().get_names()
         return name in names or self.parent.is_bound(name, propagated=True)
@@ -529,16 +715,18 @@ class _GlobalImportFinder:
         self.pymodule = pymodule
         self.lines = self.pymodule.lines
 
-    def visit_import(self, node, end_line):
-        start_line = node.lineno
+    def _add_import(self, node, end_line, text, blank_lines):
+        if isinstance(node, ast.Import):
+            import_info = importinfo.NormalImport(self._get_names(node.names))
+        else:
+            import_info = importinfo.FromImport(
+                node.module or "", node.level or 0, self._get_names(node.names)
+            )
         import_statement = importinfo.ImportStatement(
-            importinfo.NormalImport(self._get_names(node.names)),
-            start_line,
-            end_line,
-            self._get_text(start_line, end_line),
-            blank_lines=self._count_empty_lines_before(start_line),
+            import_info, node.lineno, end_line, text, blank_lines=blank_lines
         )
         self.imports.append(import_statement)
+        return import_statement
 
     def _count_empty_lines_before(self, lineno):
         return _count_blank_lines(self.lines.get_line, lineno - 1, 0, -1)
@@ -555,37 +743,85 @@ class _GlobalImportFinder:
         result = [self.lines.get_line(index) for index in range(start_line, end_line)]
         return "\n".join(result)
 
-    def visit_from(self, node, end_line):
-        level = 0
-        if node.level:
-            level = node.level
-        import_info = importinfo.FromImport(
-            node.module or "",
-            level,
-            self._get_names(node.names),
-        )
-        start_line = node.lineno
-        self.imports.append(
-            importinfo.ImportStatement(
-                import_info,
-                node.lineno,
-                end_line,
-                self._get_text(start_line, end_line),
-                blank_lines=self._count_empty_lines_before(start_line),
-            )
-        )
+    def _get_segment(self, start_line, start_column, end_line, end_column=None):
+        """The source between two `ast` positions, whose columns count bytes"""
+        result = [
+            self.lines.get_line(index) for index in range(start_line, end_line + 1)
+        ]
+        result[-1] = result[-1].encode()[:end_column].decode()
+        result[0] = result[0].encode()[start_column:].decode()
+        return "\n".join(result)
 
     def _get_names(self, alias_names):
         return [(alias.name, alias.asname) for alias in alias_names]
 
     def find_import_statements(self):
         nodes = self.pymodule.get_ast().body
-        for node in nodes:
-            if isinstance(node, (ast.Import, ast.ImportFrom)):
-                lines = self.pymodule.logical_lines
-                end_line = lines.logical_line_in(node.lineno)[1] + 1
-            if isinstance(node, ast.Import):
-                self.visit_import(node, end_line)
-            if isinstance(node, ast.ImportFrom):
-                self.visit_from(node, end_line)
+        end = 0
+        for index, node in enumerate(nodes):
+            if not isinstance(node, (ast.Import, ast.ImportFrom)) or node.lineno <= end:
+                continue
+            start, end = self.pymodule.logical_lines.logical_line_in(node.lineno)
+            first, last = index, index + 1
+            while first > 0 and nodes[first - 1].end_lineno >= start:
+                first -= 1
+            while last < len(nodes) and nodes[last].lineno <= end:
+                last += 1
+            self._add_logical_line(nodes[first:last], start, end)
         return self.imports
+
+    def _add_logical_line(self, nodes, start, end):
+        blank_lines = self._count_empty_lines_before(start)
+        if len(nodes) == 1:
+            text = self._get_text(start, end + 1)
+            self._add_import(nodes[0], end + 1, text, blank_lines)
+            return
+        line = _SharedLine(start)
+        for node in nodes:
+            # The last statement keeps what ends the line, such as a comment
+            stop = (
+                (end,) if node is nodes[-1] else (node.end_lineno, node.end_col_offset)
+            )
+            text = self._get_segment(node.lineno, node.col_offset, *stop)
+            if isinstance(node, (ast.Import, ast.ImportFrom)):
+                statement = self._add_import(node, end + 1, text, blank_lines)
+                statement.shared_line = line
+                line.parts.append(statement)
+            else:
+                line.parts.append(text)
+            blank_lines = 0
+
+
+class _SharedLine:
+    """A logical line holding an import and at least one other statement
+
+    `parts` has each statement of the line in order: the `ImportStatement` of an
+    import and the source text of any other one. Writing the line again puts
+    each of them on a line of its own.
+    """
+
+    def __init__(self, start_line):
+        self.start_line = start_line
+        self.parts = []
+
+    def is_changed(self):
+        return any(
+            part.is_changed()
+            for part in self.parts
+            if isinstance(part, importinfo.ImportStatement)
+        )
+
+    def get_other_lines(self):
+        return self._to_lines(part for part in self.parts if isinstance(part, str))
+
+    def get_new_lines(self):
+        statements = []
+        for part in self.parts:
+            if isinstance(part, str):
+                statements.append(part)
+            elif not part.import_info.is_empty():
+                statements.append(part.get_import_statement())
+        return self._to_lines(statements)
+
+    def _to_lines(self, statements):
+        return io.StringIO("".join(f"{text}\n" for text in statements)).readlines()

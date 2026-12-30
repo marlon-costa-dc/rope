@@ -2,12 +2,19 @@ import os.path
 import pathlib
 import tempfile
 import unittest
+import warnings
 from textwrap import dedent
 from unittest.mock import patch
 
 from rope.base.exceptions import ResourceNotFoundError, RopeError
 from rope.base.fscommands import FileSystemCommands
-from rope.base.libutils import path_to_resource
+from rope.base.libutils import (
+    is_python_file,
+    modname,
+    path_relative_to_project_root,
+    path_to_resource,
+    relative,
+)
 from rope.base.project import NoProject, Project, _realpath
 from rope.base.resourceobserver import ChangeIndicator, FilteredResourceObserver
 from rope.base.resources import File, Folder
@@ -79,6 +86,23 @@ class ProjectTest(unittest.TestCase):
             assert project_root.exists()
             assert project_root.is_dir()
 
+    def test_fscommands_receive_a_path_like_project_root_as_text(self):
+        class RecordingCommands(FileSystemCommands):
+            def __init__(self):
+                self.paths = []
+
+            def realpath(self, path):
+                self.paths.append(path)
+                return super().realpath(path)
+
+        commands = RecordingCommands()
+        project = Project(
+            pathlib.Path(self.project_root), fscommands=commands, ropefolder=None
+        )
+        self.addCleanup(project.close)
+        self.assertEqual([self.project_root], commands.paths)
+        self.assertEqual(self.project.address, project.address)
+
     def test_failure_when_project_root_exists_and_is_a_file(self):
         with tempfile.TemporaryDirectory(dir=testutils.RUN_TMP_DIR) as tmpdir:
             project_root = pathlib.Path(tmpdir) / "sampleproject2"
@@ -115,9 +139,8 @@ class ProjectTest(unittest.TestCase):
         file = self.project.get_resource(file_path)
         file.write("sample notes")
         self.assertEqual(file_path, file.path)
-        self.assertEqual(
-            "sample notes", open(os.path.join(self.project.address, file_path)).read()
-        )
+        with open(os.path.join(self.project.address, file_path)) as written:
+            self.assertEqual("sample notes", written.read())
 
     def test_failing_when_creating_file_inside_non_existent_folder(self):
         with self.assertRaises(ResourceNotFoundError):
@@ -555,6 +578,45 @@ class ProjectTest(unittest.TestCase):
             myfolder, path_to_resource(self.project, myfolder.real_path, type="folder")
         )
 
+    def test_project_relative_paths_do_not_warn(self):
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            self.assertEqual(
+                "", path_relative_to_project_root(self.project, self.project.address)
+            )
+            self.assertEqual(
+                "sample_folder/child.py",
+                path_relative_to_project_root(
+                    self.project,
+                    os.path.join(self.project.address, "sample_folder", "child.py"),
+                ),
+            )
+            self.assertEqual(
+                self.project.get_resource(self.sample_file),
+                path_to_resource(self.project, self.sample_path),
+            )
+        self.assertEqual([], caught)
+
+    def test_project_relative_paths_reject_outside_paths(self):
+        paths = [
+            os.path.dirname(self.project.address),
+            self.project.address + "-sibling/child.py",
+            os.path.join(self.project.address, os.pardir, "outside.py"),
+        ]
+        if os.name == "nt":
+            drive = os.path.splitdrive(self.project.address)[0]
+            other_drive = "D:" if drive.upper() == "C:" else "C:"
+            paths.append(other_drive + "\\outside.py")
+        for path in paths:
+            with self.subTest(path=path):
+                self.assertIsNone(path_relative_to_project_root(self.project, path))
+
+    def test_legacy_relative_path_warns(self):
+        with self.assertWarnsRegex(DeprecationWarning, "relative is deprecated"):
+            self.assertEqual(
+                self.sample_file, relative(self.project.address, self.sample_path)
+            )
+
     @testutils.skipNotPOSIX()
     def test_ignoring_symlinks_inside_project(self):
         project2 = testutils.sample_project(folder_name="sampleproject2")
@@ -910,6 +972,17 @@ class OutOfProjectTest(unittest.TestCase):
         testutils.remove_recursively(self.test_directory)
         super().tearDown()
 
+    def test_module_names_stop_at_an_implicit_namespace(self):
+        namespace = self.project.root.create_folder("namespace")
+        package = testutils.create_package(self.project, "regular", namespace)
+        module = testutils.create_module(self.project, "example", package)
+        for resource in (module, self.no_project.get_resource(module.real_path)):
+            with self.subTest(resource=resource):
+                self.assertEqual("regular.example", modname(resource))
+                self.assertEqual("regular", modname(resource.parent))
+                initializer = resource.parent.get_child("__init__.py")
+                self.assertEqual("regular", modname(initializer))
+
     def test_simple_out_of_project_file(self):
         sample_file_path = os.path.join(self.test_directory, "sample.txt")
         sample_file = open(sample_file_path, "w")
@@ -917,6 +990,16 @@ class OutOfProjectTest(unittest.TestCase):
         sample_file.close()
         sample_resource = self.no_project.get_resource(sample_file_path)
         self.assertEqual("sample content\n", sample_resource.read())
+
+    def test_recognizing_an_out_of_project_python_file(self):
+        module_path = os.path.join(self.test_directory, "module.py")
+        open(module_path, "w").close()
+        text_path = os.path.join(self.test_directory, "text.txt")
+        open(text_path, "w").close()
+        module = self.no_project.get_resource(module_path)
+        text = self.no_project.get_resource(text_path)
+        self.assertTrue(is_python_file(self.no_project, module))
+        self.assertFalse(is_python_file(self.no_project, text))
 
     def test_simple_out_of_project_folder(self):
         sample_folder_path = os.path.join(self.test_directory, "sample_folder")
@@ -1035,6 +1118,21 @@ class RopeFolderTest(unittest.TestCase):
         file2 = self.project.get_file("file2.txt")
         self.assertTrue(self.project.is_ignored(myfile))
         self.assertFalse(self.project.is_ignored(file2))
+
+    def test_python_path_under_root_without_ignored_resources_pref(self):
+        # A python path folder inside the root whose path contains
+        # site-packages must not require the caller to preseed the
+        # ignored_resources preference (#756 follow-up).
+        import tempfile
+        from pathlib import Path
+
+        directory = Path(tempfile.mkdtemp())
+        site_packages = directory / ".venv" / "lib" / "python3.13" / "site-packages"
+        site_packages.mkdir(parents=True)
+        (site_packages / "stubpkg.py").write_text("")
+        project = Project(str(directory), python_path=[str(site_packages)])
+        self.assertTrue(project.get_file(".venv/lib/python3.13/site-packages/stubpkg.py").exists() is not None)
+        project.close()
 
     def test_ignored_folders(self):
         self.project = testutils.sample_project(ignored_resources=["myfolder"])
@@ -1206,6 +1304,45 @@ class RopeFolderTest(unittest.TestCase):
         myfile = self.project.get_file("myfile.txt")
         self.assertTrue(self.project.is_ignored(myfile))
 
+    def test_loading_config_dot_py_with_non_ascii_text(self):
+        real_open = open
+
+        def open_cp1252(file, mode="r", *args, **kwargs):
+            if "b" not in mode and "encoding" not in kwargs:
+                kwargs["encoding"] = "cp1252"
+            return real_open(file, mode, *args, **kwargs)
+
+        def config_source(name):
+            return f'def set_prefs(prefs):\n    prefs["ignored_resources"] = [{name!r}]\n'
+
+        cases = [
+            ("utf-8", config_source("Łukasz ✨.txt").encode("utf-8"), "Łukasz ✨.txt"),
+            (
+                "utf-8 with BOM",
+                b"\xef\xbb\xbf" + config_source("Łukasz ✨.txt").encode("utf-8"),
+                "Łukasz ✨.txt",
+            ),
+            (
+                "latin-1 coding line",
+                b"# -*- coding: latin-1 -*-\n"
+                + config_source("café.txt").encode("latin-1"),
+                "café.txt",
+            ),
+        ]
+        for name, data, expected in cases:
+            with self.subTest(name):
+                self.project = testutils.sample_project()
+                config = self.project.get_file(".ropeproject/config.py")
+                if not config.exists():
+                    config.create()
+                with real_open(config.real_path, "wb") as f:
+                    f.write(data)
+                self.project.close()
+                with patch("rope.base.prefs.open", open_cp1252, create=True):
+                    self.project = Project(self.project.address)
+                self.assertIn(expected, self.project.prefs.get("ignored_resources"))
+                testutils.remove_project(self.project)
+
     def test_loading_pyproject(self):
         self.project = testutils.sample_project()
         config = self.project.get_file("pyproject.toml")
@@ -1258,6 +1395,29 @@ class RopeFolderTest(unittest.TestCase):
         self.project = Project(self.project.address)
         myfile = self.project.get_file("pyproject.py")
         self.assertFalse(self.project.is_ignored(myfile))
+
+    def test_explicit_prefs_without_config_files_ignore_an_invalid_pyproject(self):
+        self.project = testutils.sample_project()
+        config = self.project.get_file("pyproject.toml")
+        if not config.exists():
+            config.create()
+        config.write(dedent("""\
+            [tool.rope]
+            ignored_resources=["pyproject.py"]
+            <<<<<<< HEAD
+            =======
+            >>>>>>> incoming
+        """))
+        self.project.close()
+        self.project = Project(
+            self.project.address,
+            config_files=False,
+            ignored_resources=["explicit.py"],
+        )
+        self.assertTrue(self.project.is_ignored(self.project.get_file("explicit.py")))
+        self.assertFalse(
+            self.project.is_ignored(self.project.get_file("pyproject.py"))
+        )
 
     def test_ignoring_syntax_errors(self):
         self.project = testutils.sample_project(

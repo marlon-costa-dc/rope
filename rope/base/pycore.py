@@ -229,7 +229,7 @@ class PyCore:
 
     @property
     @utils.cacheit
-    def extension_modules(self):
+    def extension_modules(self) -> set[str]:
         result = set(self.project.prefs.get("extension_modules", []))
         if self.project.prefs.get("import_dynload_stdmods", False):
             result.update(stdmods.dynload_modules())
@@ -240,6 +240,7 @@ class _ModuleCache:
     def __init__(self, pycore):
         self.pycore = pycore
         self.module_map = {}
+        self.data_epoch = 0
         self.pycore.cache_observers.append(self._invalidate_resource)
         self.observer = self.pycore.observer
 
@@ -271,6 +272,7 @@ class _ModuleCache:
         return result
 
     def forget_all_data(self):
+        self.data_epoch += 1
         for pymodule in self.module_map.values():
             pymodule._forget_concluded_data()
 
@@ -284,7 +286,7 @@ class _ExtensionCache:
         self.extensions = {}
 
     def get_pymodule(self, name):
-        if name == "__builtin__":
+        if name in ("builtins", "__builtin__"):
             return builtins.builtins
         allowed = self.pycore.extension_modules
         if name not in self.extensions and name in allowed:

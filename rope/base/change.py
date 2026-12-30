@@ -68,7 +68,7 @@ class ChangeSet(Change):
                 done.append(change)
             self.time = time.time()
         except Exception:
-            for change in done:
+            for change in reversed(done):
                 change.undo()
             raise
 
@@ -79,7 +79,7 @@ class ChangeSet(Change):
                 change.undo(job_set)
                 done.append(change)
         except Exception:
-            for change in done:
+            for change in reversed(done):
                 change.do()
             raise
 
@@ -386,7 +386,7 @@ class _ResourceOperations:
 
 def _get_destination_for_move(resource, destination):
     dest_path = resource.project._get_resource_path(destination)
-    if os.path.isdir(dest_path):
+    if resource.project.fscommands.isdir(dest_path):
         if destination != "":
             return destination + "/" + resource.name
         else:
@@ -404,7 +404,10 @@ class ChangeToData:
         return (change.resource.path, change.new_contents, change.old_contents)
 
     def convertMoveResource(self, change):
-        return (change.resource.path, change.new_resource.path)
+        paths = (change.resource.path, change.new_resource.path)
+        if change.resource.is_folder():
+            return (*paths, True)
+        return paths
 
     def convertCreateResource(self, change):
         return (change.resource.path, change.resource.is_folder())
@@ -434,8 +437,12 @@ class DataToChange:
         resource = self.project.get_file(path)
         return ChangeContents(resource, new_contents, old_contents)
 
-    def makeMoveResource(self, old_path, new_path):
-        resource = self.project.get_file(old_path)
+    def makeMoveResource(self, old_path, new_path, is_folder=False):
+        # Older history entries only stored the two paths.
+        if is_folder:
+            resource = self.project.get_folder(old_path)
+        else:
+            resource = self.project.get_file(old_path)
         return MoveResource(resource, new_path, exact=True)
 
     def makeCreateResource(self, path, is_folder):

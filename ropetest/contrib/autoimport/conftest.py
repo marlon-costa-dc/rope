@@ -1,4 +1,6 @@
+import importlib.machinery
 import pathlib
+import sys
 
 import pytest
 
@@ -42,7 +44,17 @@ def example_external_package_path(
 
 
 @pytest.fixture
-def compiled_lib():
-    import _sqlite3
+def compiled_lib(tmp_path):
+    """Return a stdlib extension module file that is not a builtin.
 
-    return "_sqlite3", pathlib.Path(_sqlite3.__file__)
+    get_package_tuple classifies a path, so the file only has to carry an
+    extension-module name. Interpreters disagree on which stdlib modules are
+    shared libraries and which they also list as builtins, so the module is
+    elected from the stdlib names that are not builtins instead of from the
+    running interpreter's lib-dynload.
+    """
+    name = min(set(sys.stdlib_module_names) - set(sys.builtin_module_names))
+    suffix = importlib.machinery.EXTENSION_SUFFIXES[0]
+    path = tmp_path / f"{name}{suffix}"
+    path.touch()
+    return name, path
