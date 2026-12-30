@@ -36,6 +36,7 @@ calling the `create_finder()` function.
 """
 
 import contextlib
+import functools
 import re
 from typing import Iterator
 
@@ -46,9 +47,74 @@ from rope.base import (
     exceptions,
     pynames,
     pyobjects,
+    pyobjectsdef,
+    simplify,
     utils,
     worder,
 )
+
+# Only these escapes can spell or join the characters of an identifier inside
+# a string literal, so only they can hide a name from a plain text search.
+_SPELLING_ESCAPE = re.compile(
+    r"\\(?:x[0-9a-fA-F]{2}|u[0-9a-fA-F]{4}|U[0-9a-fA-F]{8}|N\{[^}]+\}|[0-7]{1,3}|\r?\n)"
+)
+
+
+def _decode_escape(match):
+    escape = match.group().replace("\r", "")
+    try:
+        return escape.encode("ascii").decode("unicode_escape")
+    except UnicodeError:
+        return match.group()
+
+
+# Everything Python allows between two adjacent string literals.
+_LITERAL_GAP = re.compile(r"(?:\s|\\\r?\n|#[^\n]*\n)*")
+
+
+def _decode_escapes(text):
+    return _SPELLING_ESCAPE.sub(_decode_escape, text) if "\\" in text else text
+
+
+def _joined_literals(source):
+    """Yield the content of each run of adjacent literals, as Python joins it"""
+    run, end = [], 0
+    for start, stop, groups in simplify.ignored_regions(source):
+        if source[start] == "#":
+            continue
+        if run and not _LITERAL_GAP.fullmatch(source, end, start):
+            yield "".join(run)
+            run = []
+        literal = source[start + len(groups["prefix"]) : stop]
+        quotes = 3 if literal[:3] in ('"""', "'''") and len(literal) > 5 else 1
+        run.append(_decode_escapes(literal[quotes:-quotes]))
+        end = stop
+    yield "".join(run)
+
+
+@functools.lru_cache(maxsize=64)
+def _split_start(name):
+    """Match the first characters of `name` cut by the end of a literal"""
+    cut = ""
+    for character in reversed(name[1:-1]):
+        cut = f"(?:{re.escape(character)}{cut})?"
+    return re.compile(f"{re.escape(name[0])}{cut}['\"]")
+
+
+def may_mention(source, name):
+    """Tell whether `source` can hold an occurrence of `name`
+
+    The text decides before the module is parsed: a source that spells the
+    name neither plainly, nor through string escapes, nor across adjacent
+    string literals has no occurrence.
+    """
+    if name in source:
+        return True
+    text = _decode_escapes(source)
+    return name in text or (
+        _split_start(name).search(text) is not None
+        and any(name in literal for literal in _joined_literals(source))
+    )
 
 
 class Finder:
@@ -66,22 +132,47 @@ class Finder:
 
     """
 
-    def __init__(self, project, name, filters=None, docs=False):
+    def __init__(
+        self, project, name, filters=None, docs=False, pynames=(), exports=False
+    ):
         if filters is None:
             filters = [lambda o: True]
         self.project = project
         self.name = name
         self.docs = docs
+        self.exports = exports
         self.filters = filters
+        self.pynames = pynames
         self._textual_finder = _TextualFinder(name, docs=docs)
+
+    def refers_to(self, pyname):
+        """Tell whether `pyname` is one that this finder looks for"""
+        return any(same_pyname(expected, pyname) for expected in self.pynames)
 
     def find_occurrences(self, resource=None, pymodule=None):
         """Generate `Occurrence` instances"""
+        source = resource.read() if pymodule is None else pymodule.source_code
+        if not may_mention(source, self.name):
+            return
         tools = _OccurrenceToolsCreator(
             self.project, resource=resource, pymodule=pymodule, docs=self.docs
         )
-        for offset in self._textual_finder.find_offsets(tools.source_code):
-            occurrence = Occurrence(tools, offset)
+        index = tools.pymodule.get_source_binding_index()
+        exported = {
+            reference[0]: reference
+            for reference in (
+                index.exported_name_references(self.name) if self.exports else ()
+            )
+        }
+        quoted = {
+            reference[0]: reference
+            for reference in index.quoted_annotation_references(self.name)
+        } | exported
+        offsets = set(self._textual_finder.find_offsets(tools.pymodule)) | quoted.keys()
+        for offset in sorted(offsets):
+            occurrence = Occurrence(
+                tools, offset, quoted.get(offset), offset in exported
+            )
             for filter in self.filters:
                 result = filter(occurrence)
                 if result is None:
@@ -102,12 +193,14 @@ def create_finder(
     instance=None,
     in_hierarchy=False,
     keywords=True,
+    exports=False,
 ):
     """A factory for `Finder`
 
     Based on the arguments it creates a list of filters.  `instance`
     argument is needed only when you want implicit interfaces to be
-    considered.
+    considered.  `exports` also finds the entries of ``__all__``, which
+    only a refactoring that writes another name there can use.
 
     """
     pynames_ = {pyname}
@@ -118,6 +211,10 @@ def create_finder(
         filters.append(NoImportsFilter())
     if not keywords:
         filters.append(NoKeywordsFilter())
+    from rope.base.sourcebindings import SourceValueName
+
+    while isinstance(instance, SourceValueName):
+        instance = instance.source_pyname
     if isinstance(instance, pynames.ParameterName):
         for pyobject in instance.get_objects():
             try:
@@ -130,57 +227,119 @@ def create_finder(
             filters.append(InHierarchyFilter(pyname))
     if unsure:
         filters.append(UnsureFilter(unsure))
-    return Finder(project, name, filters=filters, docs=docs)
+    return Finder(
+        project,
+        name,
+        filters=filters,
+        docs=docs,
+        pynames=pynames_,
+        exports=exports,
+    )
 
 
 class Occurrence:
-    def __init__(self, tools, offset):
+    def __init__(self, tools, offset, quoted=None, exported=False):
         self.tools = tools
         self.offset = offset
         self.resource = tools.resource
+        self.quoted = quoted
+        self.exported = exported
 
     @utils.saveit
     def get_word_range(self):
+        if self.quoted is not None:
+            return self.quoted[:2]
         return self.tools.word_finder.get_word_range(self.offset)
 
     @utils.saveit
     def get_primary_range(self):
+        if self.quoted is not None:
+            return self.quoted[2:4]
         return self.tools.word_finder.get_primary_range(self.offset)
+
+    def get_primary_text(self):
+        if self.quoted is not None:
+            return self.quoted[5]
+        start, end = self.get_primary_range()
+        return self.tools.source_code[start:end]
 
     @utils.saveit
     def get_pyname(self):
+        if self.quoted is not None:
+            return self.get_primary_and_pyname()[1]
         with contextlib.suppress(exceptions.BadIdentifierError):
             return self.tools.name_finder.get_pyname_at(self.offset)
 
     @utils.saveit
     def get_primary_and_pyname(self):
+        if self.quoted is not None:
+            primary, pyname = evaluate.eval_str2(
+                self.quoted[4].environment, self.quoted[5]
+            )
+            if self.exported and self.quoted[5] not in self.tools.pymodule:
+                # A builtin of that name is no attribute of the module.
+                pyname = self._get_submodule(self.quoted[5])
+            return primary, pyname
         with contextlib.suppress(exceptions.BadIdentifierError):
             return self.tools.name_finder.get_primary_and_pyname_at(self.offset)
 
+    def _get_submodule(self, name):
+        """Return the submodule that the package exports without a binding"""
+        pymodule = self.tools.pymodule
+        resource = pymodule.get_resource()
+        if resource is None or resource.name != "__init__.py":
+            return None
+        if "__getattr__" in pymodule:
+            # The package itself decides which object the name gives.
+            return None
+        package = pymodule.pycore.project.get_pymodule(resource.parent)
+        with contextlib.suppress(exceptions.AttributeNotFoundError):
+            return package.get_attribute(name)
+
+    @utils.saveit
+    def get_import_name(self):
+        """Return the `SourceImportName` at this occurrence, or None"""
+        if self.quoted is not None:
+            return None
+        index = self.tools.pymodule.get_source_binding_index()
+        return index.import_name_at(self.offset)
+
     @utils.saveit
     def is_in_import_statement(self):
-        return self.tools.word_finder.is_from_statement(
-            self.offset
-        ) or self.tools.word_finder.is_import_statement(self.offset)
+        return any(
+            start <= self.offset < end
+            for layout in self.tools.pymodule.get_source_binding_index().import_layouts()
+            for start, end in (layout.region,)
+        )
 
     def is_called(self):
+        if self.quoted is not None:
+            return False
         return self.tools.word_finder.is_a_function_being_called(self.offset)
 
     def is_defined(self):
+        if self.quoted is not None:
+            return False
         return self.tools.word_finder.is_a_class_or_function_name_in_header(self.offset)
 
     def is_a_fixed_primary(self):
+        if self.quoted is not None:
+            return False
         return self.tools.word_finder.is_a_class_or_function_name_in_header(
             self.offset
         ) or self.tools.word_finder.is_a_name_after_from_import(self.offset)
 
     def is_written(self):
+        if self.quoted is not None:
+            return False
         return self.tools.word_finder.is_assigned_here(self.offset)
 
     def is_unsure(self):
         return unsure_pyname(self.get_pyname())
 
     def is_function_keyword_parameter(self):
+        if self.quoted is not None:
+            return False
         return self.tools.word_finder.is_function_keyword_parameter(self.offset)
 
     @property
@@ -194,6 +353,8 @@ def same_pyname(expected, pyname):
     """Check whether `expected` and `pyname` are the same"""
     if expected is None or pyname is None:
         return False
+    expected = getattr(expected, "source_pyname", expected)
+    pyname = getattr(pyname, "source_pyname", pyname)
     if expected == pyname:
         return True
     if not isinstance(
@@ -214,10 +375,40 @@ def unsure_pyname(pyname, unbound=True):
     """Return `True` if we don't know what this name references"""
     if pyname is None:
         return True
+    if not getattr(pyname, "is_refactoring_identity_safe", True):
+        return True
     if unbound and not isinstance(pyname, pynames.UnboundName):
         return False
     if pyname.get_object() == pyobjects.get_unknown():
         return True
+
+
+def check_opaque_references(project, pyname, resources, region=None, name=None):
+    if not getattr(pyname, "is_refactoring_identity_safe", True):
+        raise exceptions.RefactoringError(
+            "Cannot refactor a name with an unresolved source binding."
+        )
+    for resource in resources:
+        # Opaque references are Name nodes in annotation contexts; a module
+        # whose source never spells the name cannot hold one, and building
+        # its full source-binding index just to prove that is wasted work.
+        if name is not None:
+            source = resource.read()
+            if name not in source or not re.search(rf"\b{re.escape(name)}\b", source):
+                continue
+        module = project.get_pymodule(resource)
+        index = module.get_source_binding_index()
+        for reference in index.opaque_references(name):
+            if region is not None:
+                start, _ = codeanalyze.ASTLinesAdapter(module.source_code)[
+                    reference.node
+                ]
+                if not region[0] <= start < region[1]:
+                    continue
+            if reference.may_reference(pyname):
+                raise exceptions.RefactoringError(
+                    "Cannot refactor a name possibly referenced in an unresolved binding."
+                )
 
 
 class PyNameFilter:
@@ -227,8 +418,14 @@ class PyNameFilter:
         self.pyname = pyname
 
     def __call__(self, occurrence):
-        if same_pyname(self.pyname, occurrence.get_pyname()):
+        pyname = occurrence.get_pyname()
+        if same_pyname(self.pyname, pyname):
             return True
+        if isinstance(pyname, (pynames.ImportedModule, pynames.ImportedName)):
+            # An import statement also writes the variable that it binds.
+            name = occurrence.get_import_name()
+            if name is not None and same_pyname(self.pyname, name.bound):
+                return True
 
 
 class InHierarchyFilter:
@@ -299,6 +496,45 @@ class CallsFilter:
             return False
 
 
+class VariableCallsFilter:
+    """Calls through a variable whose only value is the function
+
+    An import under a ``global`` or ``nonlocal`` declaration gives the function
+    to a variable of another scope, which may hold ``None`` until then.
+    """
+
+    def __init__(self, pyname):
+        self.pyname = pyname
+
+    def __call__(self, occurrence):
+        if occurrence.is_called() and self._holds_function(occurrence.get_pyname()):
+            return True
+
+    def _holds_function(self, variable):
+        if not isinstance(variable, pynames.AssignedName):
+            return False
+        # An annotation may declare the variable without a value.
+        values = [
+            value
+            for value in variable.assignments
+            if not (
+                value.ast_node is None
+                or isinstance(value.ast_node, ast.Constant)
+                and value.ast_node.value is None
+            )
+        ]
+        bindings = [
+            value.pyname for value in values if isinstance(value, pynames.BindingValue)
+        ]
+        if len(bindings) != len(values):
+            return False
+        if variable.pre_assignment_binding is not None:
+            bindings.append(variable.pre_assignment_binding)
+        return bool(bindings) and all(
+            same_pyname(self.pyname, binding) for binding in bindings
+        )
+
+
 class NoKeywordsFilter:
     """Filter out keyword parameters."""
 
@@ -311,41 +547,15 @@ class _TextualFinder:
     def __init__(self, name, docs=False):
         self.name = name
         self.docs = docs
-        self.comment_pattern = _TextualFinder.any("comment", [r"#[^\n]*"])
-        self.string_pattern = _TextualFinder.any(
-            "string", [codeanalyze.get_string_pattern()]
-        )
-        self.f_string_pattern = _TextualFinder.any(
-            "fstring", [codeanalyze.get_formatted_string_pattern()]
-        )
-        self.pattern = self._get_occurrence_pattern(self.name)
 
-    def find_offsets(self, source: str) -> Iterator[int]:
+    def find_offsets(self, pymodule: pyobjectsdef.PyModule) -> Iterator[int]:
+        source = pymodule.source_code
         if not self._fast_file_query(source):
             return
         if self.docs:
-            searcher = self._normal_search
+            yield from self._normal_search(source)
         else:
-            searcher = self._re_search
-        yield from searcher(source)
-
-    def _re_search(self, source: str) -> Iterator[int]:
-        for match in self.pattern.finditer(source):
-            if match.groupdict()["occurrence"]:
-                yield match.start("occurrence")
-            elif match.groupdict()["fstring"]:
-                f_string = match.groupdict()["fstring"]
-                for offset in self._search_in_f_string(f_string):
-                    yield match.start("fstring") + offset
-
-    def _search_in_f_string(self, f_string: str) -> Iterator[int]:
-        tree = ast.parse(f_string)
-        for node in ast.walk(tree):
-            if isinstance(node, ast.Name) and node.id == self.name:
-                yield node.col_offset
-            elif isinstance(node, ast.Attribute) and node.attr == self.name:
-                assert node.end_col_offset is not None
-                yield node.end_col_offset - len(self.name)
+            yield from pymodule.get_source_binding_index().name_offsets(self.name)
 
     def _normal_search(self, source: str) -> Iterator[int]:
         current = 0
@@ -371,27 +581,6 @@ class _TextualFinder:
             return resource.read()
         else:
             return pymodule.source_code
-
-    def _get_occurrence_pattern(self, name):
-        # A name directly followed by a quote is a string prefix, e.g. the
-        # ``f`` in ``f"..."``, never a reference to the name.
-        occurrence_pattern = _TextualFinder.any(
-            "occurrence", ["\\b" + name + "\\b(?![\"'])"]
-        )
-        pattern = re.compile(
-            occurrence_pattern
-            + "|"
-            + self.comment_pattern
-            + "|"
-            + self.string_pattern
-            + "|"
-            + self.f_string_pattern
-        )
-        return pattern
-
-    @staticmethod
-    def any(name, list_):
-        return "(?P<%s>" % name + "|".join(list_) + ")"
 
 
 class _OccurrenceToolsCreator:

@@ -34,6 +34,42 @@ class RenameTestMixin:
 
 
 class RenameRefactoringTest(RenameTestMixin, unittest.TestCase):
+    def test_method_rename_after_non_newline_separators(self):
+        code = (
+            "class Owner:\n"
+            "    async def\fmeasure(self): return 1\n"
+            "    def invoke(self): return self.measure()\n"
+        )
+        result = self._local_rename(code, code.index("measure"), "_measure")
+        self.assertEqual(code.replace("measure", "_measure"), result)
+
+    @testutils.only_for_versions_higher("3.14")
+    def test_renaming_occurrence_in_t_string(self):
+        code = dedent("""\
+            a = 20
+            a_string = f(t"{a}(", ")")
+        """)
+        expected = dedent("""\
+            new_var = 20
+            a_string = f(t"{new_var}(", ")")
+        """)
+        refactored = self._local_rename(code, 0, "new_var")
+        self.assertEqual(expected, refactored)
+
+    @testutils.only_for_versions_higher("3.15")
+    def test_rename_method_on_item_from_unpacked_list_comprehension(self):
+        code = dedent("""\
+            class Item:
+                def label(self):
+                    pass
+
+            rows = [[Item()]]
+            flat = [*row for row in rows]
+            flat[0].label()
+        """)
+        refactored = self._local_rename(code, code.index("label"), "title")
+        self.assertEqual(code.replace("label", "title"), refactored)
+
     def test_local_variable_but_not_parameter(self):
         code = dedent("""\
             a = 10
@@ -227,7 +263,6 @@ class RenameRefactoringTest(RenameTestMixin, unittest.TestCase):
             refactored,
         )
 
-    @testutils.only_for_versions_higher("3.8")
     def test_renaming_inline_assignment(self):
         code = dedent("""\
             while a_var := next(foo):
@@ -238,6 +273,131 @@ class RenameRefactoringTest(RenameTestMixin, unittest.TestCase):
             dedent("""\
                 while new_var := next(foo):
                     print(new_var)
+            """),
+            refactored,
+        )
+
+    @testutils.only_for_versions_higher("3.10")
+    def test_renaming_match_as_capture(self):
+        code = dedent("""\
+            match value:
+                case [1, *_] as old_name:
+                    print(old_name)
+        """)
+        refactored = self._local_rename(
+            code, code.rindex("old_name") + 1, "new_name"
+        )
+        self.assertEqual(
+            dedent("""\
+                match value:
+                    case [1, *_] as new_name:
+                        print(new_name)
+            """),
+            refactored,
+        )
+
+    @testutils.only_for_versions_higher("3.10")
+    def test_renaming_match_star_capture(self):
+        code = dedent("""\
+            match value:
+                case [1, *old_name] if old_name:
+                    print(old_name)
+        """)
+        refactored = self._local_rename(
+            code, code.index("old_name") + 1, "new_name"
+        )
+        self.assertEqual(
+            dedent("""\
+                match value:
+                    case [1, *new_name] if new_name:
+                        print(new_name)
+            """),
+            refactored,
+        )
+
+    @testutils.only_for_versions_higher("3.10")
+    def test_renaming_match_mapping_rest_capture(self):
+        code = dedent("""\
+            match value:
+                case {"key": item, **old_name}:
+                    print(old_name)
+        """)
+        refactored = self._local_rename(
+            code, code.index("old_name") + 1, "new_name"
+        )
+        self.assertEqual(
+            dedent("""\
+                match value:
+                    case {"key": item, **new_name}:
+                        print(new_name)
+            """),
+            refactored,
+        )
+
+    @testutils.only_for_versions_higher("3.12")
+    def test_renaming_type_alias(self):
+        code = dedent("""\
+            type old_name = int
+            x: old_name = 1
+        """)
+        refactored = self._local_rename(code, code.index("old_name") + 1, "new_name")
+        self.assertEqual(
+            dedent("""\
+                type new_name = int
+                x: new_name = 1
+            """),
+            refactored,
+        )
+
+    @testutils.only_for_versions_higher("3.12")
+    def test_renaming_type_alias_from_its_usage(self):
+        code = dedent("""\
+            type old_name = int
+            def a_func(param: old_name) -> old_name:
+                pass
+        """)
+        offset = code.rindex("old_name") + 1
+        refactored = self._local_rename(code, offset, "new_name")
+        self.assertEqual(
+            dedent("""\
+                type new_name = int
+                def a_func(param: new_name) -> new_name:
+                    pass
+            """),
+            refactored,
+        )
+
+    @testutils.only_for_versions_higher("3.12")
+    def test_renaming_type_alias_in_function_scope(self):
+        code = dedent("""\
+            old_name = 1
+            def a_func():
+                type old_name = int
+                x: old_name = 1
+        """)
+        offset = code.index("old_name", code.index("type")) + 1
+        refactored = self._local_rename(code, offset, "new_name")
+        self.assertEqual(
+            dedent("""\
+                old_name = 1
+                def a_func():
+                    type new_name = int
+                    x: new_name = 1
+            """),
+            refactored,
+        )
+
+    @testutils.only_for_versions_higher("3.12")
+    def test_renaming_generic_type_alias(self):
+        code = dedent("""\
+            type OldAlias[T] = list[T]
+            x: OldAlias[int] = []
+        """)
+        refactored = self._local_rename(code, code.index("OldAlias") + 1, "NewAlias")
+        self.assertEqual(
+            dedent("""\
+                type NewAlias[T] = list[T]
+                x: NewAlias[int] = []
             """),
             refactored,
         )
@@ -302,10 +462,20 @@ class RenameRefactoringTest(RenameTestMixin, unittest.TestCase):
         )
 
     def test_renaming_with_backslash_continued_names(self):
+        code = dedent("""\
+            replace = True
+            'ali'.\\
+            replace
+        """)
         refactored = self._local_rename(
-            "replace = True\n'ali'.\\\nreplace\n", 2, "is_replace"
+            code, 2, "is_replace"
         )
-        self.assertEqual("is_replace = True\n'ali'.\\\nreplace\n", refactored)
+        expected = dedent("""\
+            is_replace = True
+            'ali'.\\
+            replace
+        """)
+        self.assertEqual(expected, refactored)
 
     def test_renaming_occurrence_in_f_string(self):
         code = dedent("""\
@@ -319,6 +489,46 @@ class RenameRefactoringTest(RenameTestMixin, unittest.TestCase):
         refactored = self._local_rename(code, 2, "new_var")
         self.assertEqual(expected, refactored)
 
+    def test_renaming_preserves_normalized_fstring_identifiers(self):
+        code = dedent("""\
+            target = 1
+            K = 2
+            unrelated = f'{\u212a}'
+            message = f'{target + \u212a}'
+        """)
+        expected = dedent("""\
+            renamed = 1
+            K = 2
+            unrelated = f'{\u212a}'
+            message = f'{renamed + \u212a}'
+        """)
+        self.assertEqual(
+            expected,
+            self._local_rename(code, code.index("target"), "renamed"),
+        )
+
+    def test_renaming_multiline_fstring_preserves_continuation_indentation(self):
+        code = dedent('''\
+            target = 1
+            message = f"""{(
+                target
+                + target
+              + target
+            )}"""
+        ''')
+        expected = dedent('''\
+            renamed = 1
+            message = f"""{(
+                renamed
+                + renamed
+              + renamed
+            )}"""
+        ''')
+        self.assertEqual(
+            expected,
+            self._local_rename(code, code.index("target"), "renamed"),
+        )
+
     def test_renaming_occurrence_in_nested_f_string(self):
         code = dedent("""\
             a_var = 20
@@ -329,6 +539,70 @@ class RenameRefactoringTest(RenameTestMixin, unittest.TestCase):
             a_string=f'{f"{new_var}"}'
         """)
         refactored = self._local_rename(code, 2, "new_var")
+        self.assertEqual(expected, refactored)
+
+    def test_renaming_occurrence_in_f_string_with_reused_quotes(self):
+        code = dedent('''\
+            a_var = {"key": 20}
+            a_string=f"{a_var['key']} and {a_var['key']:>2}"
+        ''')
+        expected = dedent('''\
+            new_var = {"key": 20}
+            a_string=f"{new_var['key']} and {new_var['key']:>2}"
+        ''')
+        refactored = self._local_rename(code, 2, "new_var")
+        self.assertEqual(expected, refactored)
+
+    @testutils.only_for_versions_higher("3.12")
+    def test_renaming_occurrence_after_f_string_field_reusing_outer_quotes(self):
+        code = dedent('''\
+            a_var = {"key": 20}
+            a_string = f"{a_var["key"]} and {a_var}"
+            other = f'{a_var['key']}'; print(a_var)
+        ''')
+        expected = dedent('''\
+            new_var = {"key": 20}
+            a_string = f"{new_var["key"]} and {new_var}"
+            other = f'{new_var['key']}'; print(new_var)
+        ''')
+        refactored = self._local_rename(code, 2, "new_var")
+        self.assertEqual(expected, refactored)
+
+    @testutils.only_for_versions_higher("3.12")
+    def test_renaming_after_f_string_field_with_quoted_brace(self):
+        code = dedent('''\
+            def fmt(s, d, sep):
+                return f"{s.rstrip('}')} {d["key"]}{sep}"
+        ''')
+        expected = dedent('''\
+            def fmt(s, d, separator):
+                return f"{s.rstrip('}')} {d["key"]}{separator}"
+        ''')
+        refactored = self._local_rename(code, code.index("sep"), "separator")
+        self.assertEqual(expected, refactored)
+
+    def test_renaming_occurrence_in_f_string_format_spec(self):
+        code = dedent("""\
+            a_var = 4
+            a_string=f"{a_var:>{a_var}}"
+        """)
+        expected = dedent("""\
+            new_var = 4
+            a_string=f"{new_var:>{new_var}}"
+        """)
+        refactored = self._local_rename(code, 2, "new_var")
+        self.assertEqual(expected, refactored)
+
+    def test_renaming_comprehension_binding_in_f_string_format_spec(self):
+        code = dedent("""\
+            values = [1, 2]
+            result = [f"{item:>{item}}" for item in values]
+        """)
+        expected = dedent("""\
+            values = [1, 2]
+            result = [f"{value:>{value}}" for value in values]
+        """)
+        refactored = self._local_rename(code, code.index("item in"), "value")
         self.assertEqual(expected, refactored)
 
     def test_renaming_attribute_occurrences_in_f_string(self):
@@ -351,6 +625,22 @@ class RenameRefactoringTest(RenameTestMixin, unittest.TestCase):
                     return obj.new_var
         """)
         refactored = self._local_rename(code, code.index('abc'), "new_var")
+        self.assertEqual(expected, refactored)
+
+    def test_renaming_keyword_arg_occurrences_in_f_string(self):
+        code = dedent("""\
+            def func(target):
+                print(target)
+
+            print(f"{func(target=10)}")
+        """)
+        expected = dedent("""\
+            def func(new_var):
+                print(new_var)
+
+            print(f"{func(new_var=10)}")
+        """)
+        refactored = self._local_rename(code, code.index('target'), "new_var")
         self.assertEqual(expected, refactored)
 
     def test_not_renaming_f_string_prefix(self):
@@ -378,8 +668,12 @@ class RenameRefactoringTest(RenameTestMixin, unittest.TestCase):
         self.assertEqual(expected, refactored)
 
     def test_not_renaming_string_contents_in_f_string(self):
+        code = dedent("""\
+            a_var = 20
+            a_string=f'{"a_var"}'
+        """)
         refactored = self._local_rename(
-            "a_var = 20\na_string=f'{\"a_var\"}'\n", 2, "new_var"
+            code, 2, "new_var"
         )
         self.assertEqual(
             dedent("""\
@@ -390,7 +684,11 @@ class RenameRefactoringTest(RenameTestMixin, unittest.TestCase):
         )
 
     def test_not_renaming_string_contents(self):
-        refactored = self._local_rename("a_var = 20\na_string='a_var'\n", 2, "new_var")
+        code = dedent("""\
+            a_var = 20
+            a_string='a_var'
+        """)
+        refactored = self._local_rename(code, 2, "new_var")
         self.assertEqual(
             dedent("""\
                 new_var = 20
@@ -400,7 +698,11 @@ class RenameRefactoringTest(RenameTestMixin, unittest.TestCase):
         )
 
     def test_not_renaming_comment_contents(self):
-        refactored = self._local_rename("a_var = 20\n# a_var\n", 2, "new_var")
+        code = dedent("""\
+            a_var = 20
+            # a_var
+        """)
+        refactored = self._local_rename(code, 2, "new_var")
         self.assertEqual(
             dedent("""\
                 new_var = 20
@@ -639,6 +941,195 @@ class RenameRefactoringTest(RenameTestMixin, unittest.TestCase):
             """),
             mod2.read(),
         )
+
+    def test_renaming_external_import_preserves_imported_name(self):
+        self.project.prefs.add("extension_modules", "builtins")
+        code = "from builtins import zip\nresult = list(zip([1], [2]))\n"
+        refactored = self._local_rename(code, code.rindex("zip"), "pairs")
+        self.assertEqual(
+            "from builtins import zip as pairs\nresult = list(pairs([1], [2]))\n",
+            refactored,
+        )
+        namespace = {}
+        exec(refactored, namespace)
+        self.assertEqual([(1, 2)], namespace["result"])
+
+    def test_renaming_external_import_with_same_alias(self):
+        code = "from builtins import zip as zip\nresult = zip([], [])\n"
+        refactored = self._local_rename(code, code.rindex("zip"), "pairs")
+        self.assertEqual(
+            "from builtins import zip as pairs\nresult = pairs([], [])\n",
+            refactored,
+        )
+
+    def test_renaming_external_import_with_different_alias(self):
+        code = "from builtins import zip as pairs\nresult = pairs([], [])\n"
+        refactored = self._local_rename(code, code.rindex("pairs"), "new_pairs")
+        self.assertEqual(
+            "from builtins import zip as new_pairs\nresult = new_pairs([], [])\n",
+            refactored,
+        )
+
+    def test_renaming_multiline_external_import_after_unicode(self):
+        code = dedent("""\
+            café = 1; from builtins import (
+                zip as  # Keep the imported name.
+                zip,
+            )
+            result = zip([], [])
+        """)
+        refactored = self._local_rename(code, code.rindex("zip"), "pairs")
+        self.assertEqual(
+            dedent("""\
+                café = 1; from builtins import (
+                    zip as  # Keep the imported name.
+                    pairs,
+                )
+                result = pairs([], [])
+            """),
+            refactored,
+        )
+
+    def test_renaming_conditional_external_import_from_another_module(self):
+        compat = testutils.create_module(self.project, "compat")
+        compat.write(dedent("""\
+            import sys
+            if sys.version_info[0] >= 3:
+                from builtins import map, zip
+            else:
+                zip = lambda *args: None
+        """))
+        mod = testutils.create_module(self.project, "mod")
+        mod.write("from compat import zip\nresult = list(zip([1], [2]))\n")
+        self._rename(mod, mod.read().rindex("zip"), "pairs")
+        self.assertEqual(
+            dedent("""\
+                import sys
+                if sys.version_info[0] >= 3:
+                    from builtins import map, zip as pairs
+                else:
+                    pairs = lambda *args: None
+            """),
+            compat.read(),
+        )
+        self.assertEqual(
+            "from compat import pairs\nresult = list(pairs([1], [2]))\n",
+            mod.read(),
+        )
+
+    def test_renaming_import_from_external_python_module(self):
+        external_project = testutils.sample_project()
+        self.addCleanup(testutils.remove_project, external_project)
+        external = testutils.create_module(external_project, "external")
+        external.write("value = 42\n")
+        self.project.prefs.add("python_path", external_project.address)
+        code = "from external import value\nresult = value\n"
+        refactored = self._local_rename(code, code.rindex("value"), "new_value")
+        self.assertEqual(
+            "from external import value as new_value\nresult = new_value\n",
+            refactored,
+        )
+        self.assertEqual("value = 42\n", external.read())
+
+    def test_renaming_external_declaration_follows_its_imports(self):
+        external_project = testutils.sample_project()
+        self.addCleanup(testutils.remove_project, external_project)
+        external = testutils.create_module(external_project, "external")
+        external.write("class Original:\n    pass\n")
+        self.project.prefs.add("python_path", external_project.address)
+        mod = testutils.create_module(self.project, "mod")
+        mod.write("from external import Original as Bound\nvalue = Bound()\n")
+        declaration = self.project.find_module("external")
+        changes = Rename(
+            self.project, declaration, declaration.read().index("Original")
+        ).get_changes("Renamed", resources=[mod])
+        self.project.do(changes)
+        self.assertEqual(
+            "from external import Renamed as Bound\nvalue = Bound()\n",
+            mod.read(),
+        )
+
+    def test_renaming_external_module_follows_its_imports(self):
+        external_project = testutils.sample_project()
+        self.addCleanup(testutils.remove_project, external_project)
+        package = testutils.create_package(external_project, "external")
+        testutils.create_module(external_project, "owner", package)
+        self.project.prefs.add("python_path", external_project.address)
+        mod = testutils.create_module(self.project, "mod")
+        mod.write("from external import owner\nvalue = owner\n")
+        changes = Rename(
+            self.project, self.project.find_module("external.owner")
+        ).get_changes("meaningful", resources=[mod])
+        self.project.do(changes)
+        self.assertEqual(
+            "from external import meaningful\nvalue = meaningful\n",
+            mod.read(),
+        )
+
+    def test_renaming_external_package_follows_its_imports(self):
+        external_project = testutils.sample_project()
+        self.addCleanup(testutils.remove_project, external_project)
+        package = testutils.create_package(external_project, "external")
+        owner = testutils.create_package(external_project, "owner", package)
+        self.project.prefs.add("python_path", external_project.address)
+        mod = testutils.create_module(self.project, "mod")
+        mod.write("from external import owner\nvalue = owner\n")
+        initializer = self.project.get_pymodule(mod)["owner"].get_object()
+        self.assertEqual(owner.real_path, initializer.get_resource().real_path)
+        changes = Rename(self.project, initializer.get_resource()).get_changes(
+            "meaningful", resources=[mod]
+        )
+        self.project.do(changes)
+        self.assertEqual(
+            "from external import meaningful\nvalue = meaningful\n",
+            mod.read(),
+        )
+
+    def test_renaming_external_module_from_its_usage_keeps_the_import(self):
+        external_project = testutils.sample_project()
+        self.addCleanup(testutils.remove_project, external_project)
+        package = testutils.create_package(external_project, "external")
+        testutils.create_module(external_project, "owner", package)
+        self.project.prefs.add("python_path", external_project.address)
+        code = "from external import owner\nvalue = owner\n"
+        refactored = self._local_rename(code, code.rindex("owner"), "local")
+        self.assertEqual(
+            "from external import owner as local\nvalue = local\n", refactored
+        )
+
+    def test_renaming_external_import_does_not_resolve_unrelated_import(self):
+        invalid = testutils.create_module(self.project, "invalid")
+        invalid.write("def broken(:\n")
+        code = (
+            "from invalid import other\n"
+            "from builtins import zip\n"
+            "result = zip([], [])\n"
+        )
+        refactored = self._local_rename(code, code.rindex("zip"), "pairs")
+        self.assertEqual(
+            "from invalid import other\n"
+            "from builtins import zip as pairs\n"
+            "result = pairs([], [])\n",
+            refactored,
+        )
+
+    def test_renaming_import_from_unresolvable_module(self):
+        code = "from nosuchmod import thing\nresult = thing\n"
+        refactored = self._local_rename(code, code.rindex("thing"), "other")
+        self.assertEqual(
+            "from nosuchmod import thing as other\nresult = other\n",
+            refactored,
+        )
+
+    def test_renaming_relative_import_from_package_init(self):
+        pkg = testutils.create_package(self.project, "pkg")
+        init = pkg.get_child("__init__.py")
+        init.write("value = 1\n")
+        mod = testutils.create_module(self.project, "mod", pkg)
+        mod.write("from . import value\nresult = value\n")
+        self._rename(mod, mod.read().rindex("value"), "new_value")
+        self.assertEqual("new_value = 1\n", init.read())
+        self.assertEqual("from . import new_value\nresult = new_value\n", mod.read())
 
     def test_applying_all_changes_together(self):
         mod1 = testutils.create_module(self.project, "mod1")
@@ -1154,6 +1645,96 @@ class RenameRefactoringTest(RenameTestMixin, unittest.TestCase):
             refactored,
         )
 
+    _nonlocal_code = dedent("""\
+        var_x = "global"
+        def outer():
+            def inner1():
+                nonlocal var_x
+                var_x = 1
+            def inner2():
+                nonlocal var_x
+                var_x = 2
+            def inner3():
+                print(var_x)
+            def inner4():
+                var_x = 4
+            var_x = None
+            return var_x
+    """)
+
+    _nonlocal_expected = dedent("""\
+        var_x = "global"
+        def outer():
+            def inner1():
+                nonlocal new_var
+                new_var = 1
+            def inner2():
+                nonlocal new_var
+                new_var = 2
+            def inner3():
+                print(new_var)
+            def inner4():
+                var_x = 4
+            new_var = None
+            return new_var
+    """)
+
+    def test_renaming_nonlocal_variables(self):
+        code = self._nonlocal_code
+        refactored = self._local_rename(code, code.index("var_x", code.index("nonlocal")), "new_var")
+        self.assertEqual(self._nonlocal_expected, refactored)
+
+    def test_renaming_nonlocal_variables_from_enclosing_function(self):
+        code = self._nonlocal_code
+        refactored = self._local_rename(code, code.index("var_x = None"), "new_var")
+        self.assertEqual(self._nonlocal_expected, refactored)
+
+    def test_renaming_nonlocal_variables_skips_class_bodies(self):
+        code = dedent("""\
+            def outer():
+                var_x = None
+                class C:
+                    var_x = "class attribute"
+                    def method(self):
+                        nonlocal var_x
+                        var_x = 1
+                return var_x
+        """)
+        expected = dedent("""\
+            def outer():
+                new_var = None
+                class C:
+                    var_x = "class attribute"
+                    def method(self):
+                        nonlocal new_var
+                        new_var = 1
+                return new_var
+        """)
+        refactored = self._local_rename(code, code.index("var_x", code.index("nonlocal")), "new_var")
+        self.assertEqual(expected, refactored)
+
+    def test_renaming_nonlocal_variables_without_matching_enclosing_function(self):
+        code = dedent("""\
+            var_x = "global"
+            def outer():
+                def inner():
+                    nonlocal var_x
+                    var_x = 1
+                    return var_x
+                return inner
+        """)
+        expected = dedent("""\
+            var_x = "global"
+            def outer():
+                def inner():
+                    nonlocal new_var
+                    new_var = 1
+                    return new_var
+                return inner
+        """)
+        refactored = self._local_rename(code, code.index("var_x", code.index("nonlocal")), "new_var")
+        self.assertEqual(expected, refactored)
+
     def test_renaming_when_unsure(self):
         code = dedent("""\
             class C(object):
@@ -1235,6 +1816,87 @@ class RenameRefactoringTest(RenameTestMixin, unittest.TestCase):
             """),
             mod1.read(),
         )
+
+    def test_rename_updates_exports_used_by_star_import(self):
+        source = testutils.create_module(self.project, "source")
+        source.write(dedent("""\
+            __all__ = ['old_name']
+            old_name = 1
+            label = "old_name"
+        """))
+        consumer = testutils.create_module(self.project, "consumer")
+        consumer.write(dedent("""\
+            from source import *
+            print(old_name)
+        """))
+
+        self._rename(source, source.read().index("old_name ="), "new_name")
+
+        self.assertEqual(
+            dedent("""\
+                __all__ = ['new_name']
+                new_name = 1
+                label = "old_name"
+            """),
+            source.read(),
+        )
+        self.assertEqual(
+            dedent("""\
+                from source import *
+                print(new_name)
+            """),
+            consumer.read(),
+        )
+
+    def test_rename_updates_only_exports_of_the_same_binding(self):
+        source = testutils.create_module(self.project, "source")
+        source.write("def old_name(): pass\n")
+        facade = testutils.create_module(self.project, "facade")
+        facade.write(dedent("""\
+            from source import old_name
+            __all__ = ("café", "old_name")
+        """))
+        other = testutils.create_module(self.project, "other")
+        original = dedent("""\
+            old_name = 0
+            __all__ = ["old_name"]
+        """)
+        other.write(original)
+
+        self._rename(source, source.read().index("old_name"), "new_name")
+
+        self.assertEqual(
+            dedent("""\
+                from source import new_name
+                __all__ = ("café", "new_name")
+            """),
+            facade.read(),
+        )
+        self.assertEqual(original, other.read())
+
+    def test_rename_updates_exports_of_names_from_outside_the_project(self):
+        code = dedent("""\
+            from os.path import join
+            __all__ = ["join"]
+            path = join("a", "b")
+        """)
+        refactored = self._local_rename(code, code.index("join"), "new_name")
+        self.assertEqual(
+            dedent("""\
+                from os.path import join as new_name
+                __all__ = ["new_name"]
+                path = new_name("a", "b")
+            """),
+            refactored,
+        )
+
+    def test_rename_updates_exports_only_once_with_docs(self):
+        code = dedent("""\
+            old_name = 1
+            __all__ = ["old_name"]
+        """)
+        refactored = self._local_rename(code, 0, "new_name", docs=True)
+        self.assertEqual(code.replace("old_name", "new_name"), refactored)
 
     def test_renaming_in_strings_and_comments(self):
         code = dedent("""\
@@ -1321,7 +1983,6 @@ class RenameRefactoringTest(RenameTestMixin, unittest.TestCase):
         refactored = self._local_rename(code, code.index("a_var") + 1, "new_var")
         self.assertEqual(code.replace("a_var", "new_var", 2), refactored)
 
-    @testutils.only_for_versions_higher("3.5")
     def test_renaming_in_generalized_dict_unpacking(self):
         code = dedent("""\
             a_var = {**{'stuff': 'can'}, **{'stuff': 'crayon'}}
@@ -1430,7 +2091,7 @@ class RenameRefactoringTest(RenameTestMixin, unittest.TestCase):
         """)
         self.assertEqual(expected, mod1.read())
 
-    def test_rename_in_list_comprehension(self):
+    def test_rename_outside_list_comprehension(self):
         code = dedent("""\
             some_var = 1
             compr = [some_var for some_var in range(10)]
@@ -1472,7 +2133,10 @@ class RenameRefactoringTest(RenameTestMixin, unittest.TestCase):
         self.assertEqual("import new_json.utils.a as stdlib_json_utils\n", mod2.read())
 
     def test_rename_refuses_renaming_to_python_keyword(self):
-        with self.assertRaises(exceptions.RefactoringError, msg="Invalid refactoring target name. 'class' is a Python keyword."):
+        with self.assertRaises(
+            exceptions.RefactoringError,
+            msg="Invalid refactoring target name. 'class' is a Python keyword.",
+        ):
             self._local_rename("a_var = 20\n", 2, "class")
 
 

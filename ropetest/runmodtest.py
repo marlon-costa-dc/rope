@@ -22,11 +22,9 @@ def assert_collects_doa_data(project):
 @pytest.fixture
 def captured_run_module(project, tmp_path):
     def _run_module(file):
-        runner = project.pycore.run_module(
-            file,
-            stdout=stdout.open("w"),
-        )
-        runner.wait_process()
+        with stdout.open("w") as output:
+            runner = project.pycore.run_module(file, stdout=output)
+            runner.wait_process()
         return stdout.read_text()
 
     stdout = tmp_path / "stdout"
@@ -73,6 +71,20 @@ class PythonFileRunnerTest(unittest.TestCase):
         runner.wait_process()
         self.assertEqual("run", self.get_output_file_content(file_path))
         self.assertGreater(len(self.pycore.object_info.objectdb.db), 0)
+
+    def test_running_module_with_non_ascii_text(self):
+        file_path = "sample.py"
+        function_source = dedent("""\
+            def get_text():
+                return ascii("Łukasz ✨")
+        """)
+        self.make_sample_python_file(file_path, function_source)
+        file_resource = self.project.get_resource(file_path)
+        runner = self.pycore.run_module(file_resource)
+        runner.wait_process()
+        self.assertEqual(
+            ascii("Łukasz ✨"), self.get_output_file_content(file_path)
+        )
 
     def test_passing_arguments(self):
         file_path = "sample.py"
