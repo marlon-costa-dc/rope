@@ -1,7 +1,8 @@
 import unittest
 from textwrap import dedent
+from unittest.mock import patch
 
-from rope.base import exceptions, libutils
+from rope.base import exceptions, libutils, sourcebindings
 from rope.base.pyobjects import get_base_type
 from rope.refactor import patchedast
 from ropetest import testutils
@@ -26,6 +27,136 @@ class PyCoreScopesTest(unittest.TestCase):
 
         sample_func = scope["sample_func"].get_object()
         self.assertEqual(get_base_type("Function"), sample_func.get_type())
+
+    def test_indexed_absolute_import_roots_preserve_all_declarations(self):
+        source = dedent('''\
+            import outer.first as replaced, second
+            replaced = None
+            from absolute.child import *
+            from .relative import ignored
+            if False:
+                from guarded.child import value
+            class Owner:
+                import class_scope.child
+                def method(self):
+                    import function_scope.child as local
+                    from ..relative import hidden
+            text = "import not_a_declaration"
+        ''')
+        module = libutils.get_string_module(self.project, source)
+        index = module.get_source_binding_index()
+        expected = frozenset(
+            {"outer", "second", "absolute", "guarded", "class_scope", "function_scope"}
+        )
+        self.assertEqual(expected, index.absolute_import_roots())
+        self.assertIs(index, module.get_source_binding_index())
+        self.assertEqual(expected, index.absolute_import_roots())
+
+    def test_indexed_absolute_import_roots_empty_module(self):
+        module = libutils.get_string_module(self.project, "value = 1\n")
+        self.assertEqual(frozenset(), module.get_source_binding_index().absolute_import_roots())
+
+    def test_indexed_assignment_string_sequences(self):
+        cases = (
+            ("value = 1\n", None),
+            ("names: tuple[str, ...]\n", ()),
+            ("names = ('first',)\nnames = ('second',)\n", ("second",)),
+            ("names = ('one',)\nnames: tuple[str, ...]\n", ("one",)),
+            ("names = ('one',)\nnames += ['two']\n", ("one", "two")),
+            ("names = ('one',)\nnames += other\n", ()),
+            ("names = ('one',)\nnames = ('two',)\nnames += ('three',)\n", ("two", "three")),
+            (
+                "shared = ('one',)\nshared += ('two',)\n"
+                "names = tuple(shared)\nnames += ('three',)\n",
+                ("one", "two", "three"),
+            ),
+            ("alias = names = ['one', 'two']\n", ("one", "two")),
+            ("names: tuple[str, ...] = ('é',)\n", ("é",)),
+            ("shared = ('one',)\nnames = tuple(shared)\n", ("one",)),
+            ("shared = ('one',)\nnames = tuple(shared)\nshared += ('two',)\n", ("one",)),
+            ("shared = ('one',); names = shared; shared = ('two',)\n", ("one",)),
+            ("names = shared\nshared = ('later',)\n", ()),
+            ("names = []\n", ()),
+            ("names = ['one', 2]\n", ()),
+            ("names = [*other]\n", ()),
+            ("if False:\n    names = ('guarded',)\n", None),
+        )
+        for source, expected in cases:
+            with self.subTest(source=source):
+                module = libutils.get_string_module(self.project, source)
+                self.assertEqual(
+                    expected,
+                    module.get_source_binding_index().assignment_string_sequence("names"),
+                )
+
+    def test_indexed_assignment_sequence_class_scope_and_module_reference(self):
+        module = libutils.get_string_module(
+            self.project, "shared = ('value',)\nclass Owner:\n    names = shared\n"
+        )
+        index = module.get_source_binding_index()
+        self.assertIsNone(index.assignment_string_sequence("names"))
+        owner_scope = module["Owner"].get_object().get_scope()
+        self.assertEqual(("value",), index.assignment_string_sequence("names", owner_scope))
+
+    def test_indexed_assignment_sequence_cycles_fail(self):
+        module = libutils.get_string_module(self.project, "names = other\nother = names\n")
+        with self.assertRaisesRegex(ValueError, "Cyclic"):
+            module.get_source_binding_index().assignment_string_sequence("names")
+
+    def test_indexed_assignment_sequence_rejects_foreign_scope(self):
+        local = libutils.get_string_module(self.project, "names = ('local',)\n")
+        foreign = libutils.get_string_module(self.project, "class Owner:\n    names = ('foreign',)\n")
+        scope = foreign["Owner"].get_object().get_scope()
+        with self.assertRaisesRegex(ValueError, "another source module"):
+            local.get_source_binding_index().assignment_string_sequence("names", scope)
+
+    def test_indexed_assignment_sequence_class_metadata_precedence(self):
+        cases = (
+            ("class Owner:\n    names = ('class',)\n", ("class",)),
+            ("names = []\nclass Owner:\n    names = ('class',)\n", ()),
+            ("names = 1\nclass Owner:\n    names = ('class',)\n", ()),
+            ("class First: pass\nclass Second:\n    names = ('class',)\n", None),
+            ("class Owner: pass\n", None),
+            ("class Owner:\n    names = names\n", ()),
+            ("if True:\n    class Owner:\n        names = ('guarded',)\n", None),
+        )
+        for source, expected in cases:
+            with self.subTest(source=source):
+                module = libutils.get_string_module(self.project, source)
+                self.assertEqual(
+                    expected,
+                    module.get_source_binding_index().assignment_string_sequence(
+                        "names", class_metadata=True
+                    ),
+                )
+
+    def test_indexed_assignment_sequence_same_name_in_module_and_class(self):
+        module = libutils.get_string_module(
+            self.project, "names = ('module',)\nclass Owner:\n    names = names\n"
+        )
+        scope = module["Owner"].get_object().get_scope()
+        self.assertEqual(
+            ("module",),
+            module.get_source_binding_index().assignment_string_sequence("names", scope),
+        )
+
+    def test_string_sequence_reads_without_a_binding_index(self):
+        module = libutils.get_string_module(
+            self.project,
+            "shared = ('one',)\nshared += ('two',)\nclass Owner:\n    names = shared\n",
+        )
+        scope = module["Owner"].get_object().get_scope()
+        with patch.object(sourcebindings, "SourceBindingIndex") as index:
+            self.assertEqual(("one", "two"), module.get_string_sequence("shared"))
+            self.assertIsNone(module.get_string_sequence("names"))
+            self.assertEqual(
+                ("one", "two"), module.get_string_sequence("names", scope)
+            )
+            self.assertEqual(
+                ("one", "two"),
+                module.get_string_sequence("names", class_metadata=True),
+            )
+        index.assert_not_called()
 
     def test_simple_function_scope(self):
         code = dedent("""\
@@ -103,7 +234,6 @@ class PyCoreScopesTest(unittest.TestCase):
             ["b_var", "c_var"],
         )
 
-    @testutils.only_for_versions_higher("3.8")
     def test_inline_assignment(self):
         code = """values = (a_var := 2,)"""
         scope = libutils.get_string_scope(self.project, code)
@@ -113,7 +243,25 @@ class PyCoreScopesTest(unittest.TestCase):
             ["a_var", "values"],
         )
 
-    @testutils.only_for_versions_higher("3.8")
+    @testutils.only_for_versions_higher("3.10")
+    def test_match_capture_names(self):
+        code = dedent("""\
+            def func(value):
+                match value:
+                    case [_, *rest] as whole:
+                        pass
+                    case {"key": item, **remaining}:
+                        pass
+        """)
+        scope = libutils.get_string_scope(self.project, code)
+        function_scope = scope.get_scopes()[0]
+        defined_names = set(function_scope.get_names())
+
+        self.assertLessEqual(
+            {"item", "remaining", "rest", "whole"}, defined_names
+        )
+        self.assertNotIn("_", defined_names)
+
     def test_inline_assignment_in_comprehensions(self):
         code = dedent("""\
             [
@@ -561,6 +709,31 @@ class PyCoreScopesTest(unittest.TestCase):
         )
 
         self.assertEqual(scope.get_scopes()[1].get_region(), (26, 47))
+
+    def test_decorated_scope_region_is_stable_across_calls(self):
+        scope = libutils.get_string_scope(
+            self.project,
+            dedent("""\
+                @staticmethod
+                def func(ala):
+                    pass
+            """),
+        )
+        inner = scope.get_scopes()[0]
+
+        self.assertEqual(inner.get_region(), (0, 37))
+        self.assertEqual(inner.get_region(), inner.get_region())
+
+    def test_scope_region_follows_changed_module_source(self):
+        mod = testutils.create_module(self.project, "mod")
+        mod.write("def func():\n    pass\n")
+        first = self.project.get_pymodule(mod).get_scope().get_scopes()[0]
+        self.assertEqual(first.get_region(), (0, 20))
+
+        mod.write("\n\ndef func():\n    return 1\n")
+        second = self.project.get_pymodule(mod).get_scope().get_scopes()[0]
+
+        self.assertEqual(second.get_region(), (2, 26))
 
     def test_scope_regions_with_normalized_import_alias(self):
         alias = "u\u0301"

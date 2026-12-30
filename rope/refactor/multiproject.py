@@ -13,6 +13,7 @@ class MultiProjectRefactoring:
         """Create a multiproject proxy for the main refactoring
 
         `projects` are other project.
+        If `addpath` is false, callers configure each project's search paths.
 
         """
         self.refactoring = refactoring
@@ -30,9 +31,10 @@ class _MultiRefactoring:
     def __init__(self, refactoring, other_projects, addpath, project, *args, **kwds):
         self.refactoring = refactoring
         self.projects = [project] + other_projects
-        for other_project in other_projects:
-            for folder in self.project.get_source_folders():
-                other_project.get_prefs().add("python_path", folder.real_path)
+        if addpath:
+            for other_project in other_projects:
+                for folder in self.project.get_source_folders():
+                    other_project.get_prefs().add("python_path", folder.real_path)
         self.refactorings = []
         for other in self.projects:
             args, kwds = self._resources_for_args(other, args, kwds)
