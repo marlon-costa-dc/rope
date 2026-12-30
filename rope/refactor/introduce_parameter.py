@@ -74,6 +74,12 @@ class IntroduceParameter:
         )
 
     def get_changes(self, new_parameter):
+        sourceutils.check_new_name(
+            self.pymodule,
+            self.pyfunction.get_scope(),
+            new_parameter,
+            replaced=self.pyname,
+        )
         functionutils._check_signature_parameters(self.pyfunction)
         if not getattr(self.pyname, "is_refactoring_identity_safe", True):
             raise exceptions.RefactoringError(
