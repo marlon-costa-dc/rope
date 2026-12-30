@@ -149,6 +149,35 @@ def test_cache_workers_do_not_fork_a_threaded_process(
     finally:
         stop.set()
         helper.join()
+    fork_warnings = [
+        str(warning.message)
+        for warning in caught
+        if "use of fork()" in str(warning.message)
+    ]
+    assert fork_warnings == []
+    assert ("from pkg1 import foo", "foo") in autoimport.search("foo", True)
+
+
+def test_multithreading(
+    autoimport: AutoImport,
+    pkg1: Folder,
+):
+    # Forking a process that runs other threads can deadlock the child.
+    # CPython reports that warning from inside fork(), where it cannot be
+    # raised, so the test records warnings instead of relying on the
+    # "error" filter.
+    pkg1.get_child("__init__.py").write("def foo():\n    pass\n")
+    stop = threading.Event()
+    helper = threading.Thread(target=stop.wait)
+    helper.start()
+    try:
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            autoimport.generate_cache([pkg1.get_child("__init__.py")])
+            autoimport.generate_modules_cache(["textwrap"])
+    finally:
+        stop.set()
+        helper.join()
     assert [str(warning.message) for warning in caught] == []
     assert ("from pkg1 import foo", "foo") in autoimport.search("foo", True)
 
