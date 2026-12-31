@@ -203,12 +203,8 @@ class ModuleImports:
         else:
             return stmt.get_old_location()[0]
 
-    def _get_source_lines(self):
-        """Split at newlines only, as the parser numbers the lines"""
-        return io.StringIO(self.pymodule.source_code).readlines()
-
     def _remove_imports(self, imports):
-        lines = self._get_source_lines()
+        lines = self.pymodule.lines.get_lines_with_ends()
         after_removing = []
         first_import_line = self._first_import_line()
         last_index = 0
@@ -250,7 +246,7 @@ class ModuleImports:
         return after_removing
 
     def _rewrite_imports(self, imports):
-        lines = self._get_source_lines()
+        lines = self.pymodule.lines.get_lines_with_ends()
         after_rewriting = []
         last_index = 0
         for stmt in imports:
@@ -277,8 +273,10 @@ class ModuleImports:
     def _first_non_blank_line(self, lines, lineno):
         return lineno + _count_blank_lines(lines.__getitem__, lineno, len(lines))
 
-    def add_import(self, import_info):
-        visitor = actions.AddingVisitor(self.project, [import_info])
+    def add_import(self, import_info, *, match_lazy_status=False):
+        visitor = actions.AddingVisitor(
+            self.project, [import_info], match_lazy_status=match_lazy_status
+        )
         for import_statement in self.imports:
             if import_statement.accept(visitor):
                 break
@@ -334,7 +332,9 @@ class ModuleImports:
     def remove_duplicates(self):
         added_imports = []
         for import_stmt in self.imports:
-            visitor = actions.AddingVisitor(self.project, [import_stmt.import_info])
+            visitor = actions.AddingVisitor(
+                self.project, [import_stmt.import_info], match_lazy_status=True
+            )
             for added_import in added_imports:
                 if added_import.accept(visitor):
                     import_stmt.empty_import()
@@ -350,16 +350,11 @@ class ModuleImports:
                 in_place = self._is_followed_by_code(import_stmt)
                 previous = import_stmt
                 for name_and_alias in import_info.names_and_aliases:
-                    if hasattr(import_info, "module_name"):
-                        new_import = importinfo.FromImport(
-                            import_info.module_name, import_info.level, [name_and_alias]
-                        )
-                    else:
-                        new_import = importinfo.NormalImport([name_and_alias])
+                    new_import = import_info._with_names([name_and_alias])
                     if in_place:
                         previous = self._insert_import(previous, new_import)
                     else:
-                        self.add_import(new_import)
+                        self.add_import(new_import, match_lazy_status=True)
                 import_stmt.empty_import()
 
     def _is_followed_by_code(self, import_stmt):
@@ -442,7 +437,7 @@ class ModuleImports:
             first_line = get_first_decorator_or_function_start_line(nodes[lineno])
             lineno = self.pymodule.logical_lines.logical_line_in(first_line)[0]
         else:
-            lineno = len(self._get_source_lines()) + 1
+            lineno = len(self.pymodule.lines.get_lines_with_ends()) + 1
 
         return lineno - _count_blank_lines(
             self.pymodule.lines.get_line, lineno - 1, 1, -1
@@ -716,11 +711,17 @@ class _GlobalImportFinder:
         self.lines = self.pymodule.lines
 
     def _add_import(self, node, end_line, text, blank_lines):
+        is_lazy = bool(getattr(node, "is_lazy", False))
         if isinstance(node, ast.Import):
-            import_info = importinfo.NormalImport(self._get_names(node.names))
+            import_info = importinfo.NormalImport(
+                self._get_names(node.names), is_lazy=is_lazy
+            )
         else:
             import_info = importinfo.FromImport(
-                node.module or "", node.level or 0, self._get_names(node.names)
+                node.module or "",
+                node.level or 0,
+                self._get_names(node.names),
+                is_lazy=is_lazy,
             )
         import_statement = importinfo.ImportStatement(
             import_info, node.lineno, end_line, text, blank_lines=blank_lines

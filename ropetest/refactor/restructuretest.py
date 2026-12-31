@@ -654,6 +654,15 @@ class RestructureTest(unittest.TestCase):
         )
 
 
+    def test_keeping_line_separators_in_strings(self):
+        for char in "\x0c\x1c\x85\u2028":
+            with self.subTest(char=char):
+                self.mod.write(f"def f():\n    g('a{char}b')\n")
+                refactoring = restructure.Restructure(self.project, "g(${x})", "h(${x})")
+                self.project.do(refactoring.get_changes())
+                self.assertEqual(f"def f():\n    h('a{char}b')\n", self.mod.read())
+
+
 @pytest.mark.parametrize(
     "source, pattern, goal, expected",
     [

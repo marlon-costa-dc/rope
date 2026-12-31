@@ -4,6 +4,7 @@ import io
 import re
 import token
 import tokenize
+from itertools import pairwise
 from typing import Iterator
 
 from rope.base import utils
@@ -62,6 +63,16 @@ class SourceLinesAdapter:
 
     def get_line(self, lineno):
         return self.code[self.starts[lineno - 1] : self.starts[lineno] - 1]
+
+    def get_lines_with_ends(self):
+        """Like ``str.splitlines(True)``, but only split lines at "\\n"
+
+        So the lines match the line numbers of `get_line()` and of ``tokenize``
+        (and ``ast`` on normalized source), also if the source has form feeds
+        or similar characters.
+        """
+        lines = [self.code[i:j] for i, j in pairwise(self.starts)]
+        return lines if lines[-1] else lines[:-1]
 
     def length(self):
         return len(self.starts) - 1
