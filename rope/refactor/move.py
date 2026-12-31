@@ -2694,9 +2694,13 @@ class MoveGlobal:
                 info.module_name,
                 info.level,
                 [pair for pair in info.names_and_aliases if pair not in aliases],
+                is_lazy=info.is_lazy,
             )
             imports.add_import(
-                importutils.FromImport(self._new_modname(dest), 0, aliases)
+                importutils.FromImport(
+                    self._new_modname(dest), 0, aliases, is_lazy=info.is_lazy
+                ),
+                match_lazy_status=True,
             )
         return imports.get_changed_source()
 

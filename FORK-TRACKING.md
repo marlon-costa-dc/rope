@@ -35,9 +35,12 @@ Open follow-ups for the `marlon-costa-dc/rope` fork. Update this file whenever a
   reconciled the fork's open PRs with the producer and upstream master at
   `7821940d` (fork PR #88; Python 3.14 rename correction in #89).
 - Upstream base: `58d04975` (upstream master), merged on 2026-12-31 after
-  `dc.15` was prepared: python-rope/rope#1000 (explicit lazy imports are kept),
-  #1068 (lines split only at newlines) and #930 (new names are checked for
-  clashes).
+  `dc.15` was prepared. That merge brings only python-rope/rope#1000 (explicit
+  lazy imports are kept) and #1068 (lines split only at newlines).
+- Previous base: `9d3c430d`, 17 commits after `7a6689df`, merged by fork PR
+  #144 on 2026-12-29: python-rope/rope#930 (new names are checked for clashes),
+  #1047 (documentation examples fixed) and the documentation of the
+  `pyproject.toml` and `pytool.toml` configuration files.
 - Base of `dc.15`: `7a6689df` (upstream master, python-rope 1.16.0 plus 117
   commits after `3ca750b8`), merged into the fork on 2026-12-28 (lane
   `wip/upstream-merge-20261228`). Earlier bases: `40f4a841` (python-rope

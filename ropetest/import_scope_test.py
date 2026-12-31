@@ -1,7 +1,10 @@
 from textwrap import dedent
 
+import pytest
+
 from rope.base import libutils
 from rope.base.project import get_no_project
+from ropetest import testutils
 
 
 def subject(source):
@@ -197,3 +200,18 @@ def test_version_branch_requires_an_earlier_unambiguous_import():
         direct + "s.version_info=(0,)\n" + body,
     ):
         assert subject(source)["result"].get_object() is pyobjects.get_unknown()
+
+
+@testutils.only_for("3.15")
+@pytest.mark.parametrize(
+    "statement, provider",
+    [
+        ("lazy from pkg.sub import name", "pkg.sub"),
+        ("lazy from .. import name", ".."),
+        ("lazy  from\\\n    pkg import name", "pkg"),
+    ],
+)
+def test_lazy_from_import_layout_locates_its_provider(statement, provider):
+    source = statement + "\n"
+    (layout,) = subject(source).get_source_binding_index().import_layouts()
+    assert source[slice(*layout.module_region)] == provider

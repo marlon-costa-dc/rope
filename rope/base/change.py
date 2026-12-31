@@ -5,7 +5,7 @@ import time
 from typing import Union
 
 import rope.base.fscommands
-from rope.base import exceptions, taskhandle, utils
+from rope.base import codeanalyze, exceptions, taskhandle, utils
 from rope.base.fscommands import FileContent
 
 
@@ -170,8 +170,8 @@ class ChangeContents(Change):
             else:
                 old = ""
         result = difflib.unified_diff(
-            old.splitlines(True),
-            new.splitlines(True),
+            codeanalyze.SourceLinesAdapter(old).get_lines_with_ends(),
+            codeanalyze.SourceLinesAdapter(new).get_lines_with_ends(),
             "a/" + self.resource.path,
             "b/" + self.resource.path,
         )
