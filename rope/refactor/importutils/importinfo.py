@@ -1,3 +1,4 @@
+import copy
 import io
 import tokenize
 from abc import ABC, abstractmethod
@@ -170,6 +171,7 @@ class _ImportComments:
 
 class ImportInfo(ABC):
     names_and_aliases: List[Tuple[str, Optional[str]]]
+    is_lazy: bool = False
 
     @abstractmethod
     def get_imported_primaries(self, context) -> List[str]: ...
@@ -181,6 +183,12 @@ class ImportInfo(ABC):
 
     def __repr__(self):
         return f'<{self.__class__.__name__} "{self.get_import_statement()}">'
+
+    def _with_names(self, names_and_aliases):
+        """Rebuild an import with a different set of names, keeping its other properties."""
+        result = copy.copy(self)
+        result.names_and_aliases = names_and_aliases
+        return result
 
     @abstractmethod
     def get_import_statement(self) -> str: ...
@@ -217,8 +225,11 @@ class NormalImport(ImportInfo):
     def __init__(
         self,
         names_and_aliases: List[Tuple[str, Optional[str]]],
+        *,
+        is_lazy: bool = False,
     ) -> None:
         self.names_and_aliases = names_and_aliases
+        self.is_lazy = is_lazy
 
     def get_imported_primaries(self, context) -> List[str]:
         result = []
@@ -230,7 +241,7 @@ class NormalImport(ImportInfo):
         return result
 
     def get_import_statement(self) -> str:
-        result = "import "
+        result = "lazy import " if self.is_lazy else "import "
         for name, alias in self.names_and_aliases:
             result += name
             if alias:
@@ -251,10 +262,13 @@ class FromImport(ImportInfo):
         module_name: str,
         level: int,
         names_and_aliases: List[Tuple[str, Optional[str]]],
+        *,
+        is_lazy: bool = False,
     ):
         self.module_name = module_name
         self.level = level
         self.names_and_aliases = names_and_aliases
+        self.is_lazy = is_lazy
 
     def get_imported_primaries(self, context) -> List[str]:
         if self.names_and_aliases[0][0] == "*":
@@ -294,7 +308,8 @@ class FromImport(ImportInfo):
             )
 
     def get_import_statement(self) -> str:
-        result = "from " + "." * self.level + self.module_name + " import "
+        prefix = "lazy from " if self.is_lazy else "from "
+        result = prefix + "." * self.level + self.module_name + " import "
         for name, alias in self.names_and_aliases:
             result += name
             if alias:

@@ -34,7 +34,11 @@ Open follow-ups for the `marlon-costa-dc/rope` fork. Update this file whenever a
   surface duplicated by the upstream-master merge. The dc11 candidate had
   reconciled the fork's open PRs with the producer and upstream master at
   `7821940d` (fork PR #88; Python 3.14 rename correction in #89).
-- Upstream base: `7a6689df` (upstream master, python-rope 1.16.0 plus 117
+- Upstream base: `58d04975` (upstream master), merged on 2026-12-31 after
+  `dc.15` was prepared: python-rope/rope#1000 (explicit lazy imports are kept),
+  #1068 (lines split only at newlines) and #930 (new names are checked for
+  clashes).
+- Base of `dc.15`: `7a6689df` (upstream master, python-rope 1.16.0 plus 117
   commits after `3ca750b8`), merged into the fork on 2026-12-28 (lane
   `wip/upstream-merge-20261228`). Earlier bases: `40f4a841` (python-rope
   1.16.0) on 2026-12-01 (lane `sync/upstream-1.16.0-20261201`), then
