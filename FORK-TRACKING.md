@@ -91,8 +91,9 @@ Open follow-ups for the `marlon-costa-dc/rope` fork. Update this file whenever a
   speedup; the raw JSON files are in the session logs.
 - Validation against `flext-infra` with this version on 2026-12-28, using the
   same `flext-infra` tree and bypassing its installed rope through
-  `PYTHONPATH=/home/marlonsc/rope`: `make lints` exited 0 with lint, pyrefly
-  and format all at 0 errors; `tests/unit/refactor`, the three rope-importing
+  `PYTHONPATH` set to the local rope checkout: `make lints` exited 0 with
+  lint, pyrefly and format all at 0 errors; `tests/unit/refactor`, the three
+  rope-importing
   codemod test files and `tests/unit/workspace/test_native_reference_epoch.py`
   gave 581 passed and 5 failures, all five pytest-timeout (>20 s) under host
   load, and all five passed when rerun alone (30.17 s). The `flext-infra` pin
