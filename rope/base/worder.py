@@ -360,8 +360,8 @@ class _RealFinder:
             return False
         stmt_start = self._find_primary_start(offset)
         line_start = self._get_line_start(stmt_start)
-        prev_word = self.code[line_start:stmt_start].strip()
-        return prev_word == "from"
+        keywords = self.code[line_start:stmt_start].split()
+        return keywords in (["from"], ["lazy", "from"])
 
     def is_import_statement_aliased_module(self, offset):
         if not self.is_import_statement(offset):

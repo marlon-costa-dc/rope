@@ -1608,7 +1608,9 @@ class SourceBindingIndex:
                     if receiver is None:
                         moved.append(statement)
                         continue
-                    self._route_alias_import(local, receiver, bindings, moved, edits)
+                    self._route_alias_import(
+                        node, local, receiver, bindings, moved, edits
+                    )
                 retained = self._alias_import(node, keep)
                 text = retained.get_import_statement() if keep else ""
                 replacements.append((start, end, text))
@@ -1638,18 +1640,20 @@ class SourceBindingIndex:
     def _alias_import(node, items):
         from rope.refactor.importutils.importinfo import FromImport, NormalImport
 
+        is_lazy = bool(getattr(node, "is_lazy", False))
         if isinstance(node, ast.ImportFrom):
-            return FromImport(node.module or "", node.level, items)
-        return NormalImport(items)
+            return FromImport(node.module or "", node.level, items, is_lazy=is_lazy)
+        return NormalImport(items, is_lazy=is_lazy)
 
-    def _route_alias_import(self, local, receiver, bindings, moved, edits):
+    def _route_alias_import(self, node, local, receiver, bindings, moved, edits):
         from rope.refactor.importutils.importinfo import FromImport, NormalImport
 
         package, _, leaf = receiver.rpartition(".")
+        is_lazy = bool(getattr(node, "is_lazy", False))
         declaration = (
-            FromImport(package, 0, [(leaf, None)])
+            FromImport(package, 0, [(leaf, None)], is_lazy=is_lazy)
             if package
-            else NormalImport([(leaf, None)])
+            else NormalImport([(leaf, None)], is_lazy=is_lazy)
         )
         refs = self.name_references(local)
         scope = self.pymodule.get_scope()
@@ -2054,7 +2058,10 @@ class SourceBindingIndex:
                 else self.pymodule.lines.get_line_start(node.lineno + 1)
             )
             end = self.pymodule.lines.get_line_end(last.end_lineno)
-            replacement = tuple(dedent(self.source[start:end]).splitlines())
+            unwrapped = codeanalyze.SourceLinesAdapter(dedent(self.source[start:end]))
+            replacement = tuple(
+                line.removesuffix("\n") for line in unwrapped.get_lines_with_ends()
+            )
             edits.append((node.lineno, node.end_lineno, replacement))
         return tuple(edits)
 
@@ -2121,7 +2128,8 @@ class SourceBindingIndex:
                 keyword = words.code.rindex(
                     "import", 0, self._span(node.names[0])[0] - start
                 )
-                first = words._find_first_non_space_char(4)
+                # A lazy statement has another keyword before "from".
+                first = words._find_first_non_space_char(words.code.index("from") + 4)
                 last = words._find_last_non_space_char(keyword - 1)
                 provider = (start + first, start + last + 1)
             yield (

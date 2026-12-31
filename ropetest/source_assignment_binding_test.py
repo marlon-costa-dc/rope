@@ -2,8 +2,11 @@
 
 from textwrap import dedent
 
+import pytest
+
 from rope.base import codeanalyze, evaluate
 from rope.base.project import Project
+from ropetest import testutils
 
 
 def test_string_argument_candidates_follow_lexical_bindings(tmp_path):
@@ -387,5 +390,80 @@ def test_direct_bindings_keep_captured_aliases_and_competing_providers(tmp_path)
             index.competing_import_matches(node, node.names[0]) for node in inline
         ] == [False, False, None, False, True]
         assert index.compatible_import(inline[1], inline[1].names[0], body[-2])
+    finally:
+        project.close()
+
+
+@pytest.mark.parametrize("separator", ["\x0c", "\x1c", "\u2028"])
+def test_import_guard_edits_keep_comments_with_line_separators(tmp_path, separator):
+    from rope.base.libutils import get_string_module
+
+    project = Project(str(tmp_path), save_objectdb=False, save_history=False)
+    try:
+        comment = f"# note{separator}raise SystemExit"
+        source = f"try:\n    import a  {comment}\n    import b\nexcept ImportError:\n    pass\n"
+        index = get_string_module(project, source).get_source_binding_index()
+        assert index.import_guard_edits((ImportError,)) == (
+            (1, 5, (f"import a  {comment}", "import b")),
+        )
+    finally:
+        project.close()
+
+
+@testutils.only_for("3.15")
+@pytest.mark.parametrize(
+    "statement, moved, retained",
+    [
+        (
+            "lazy from pathlib import Path as P, PurePath",
+            "lazy from pathlib import Path as P",
+            "lazy from pathlib import PurePath",
+        ),
+        (
+            "lazy import pathlib as P, os",
+            "lazy import pathlib as P",
+            "lazy import os",
+        ),
+    ],
+)
+def test_runtime_alias_imports_stay_lazy(tmp_path, statement, moved, retained):
+    from rope.base.libutils import get_string_module
+
+    project = Project(str(tmp_path), save_objectdb=False, save_history=False)
+    try:
+        source = dedent(f"""\
+            from typing import TYPE_CHECKING as check
+            if check:
+                {statement}
+            type Runtime = tuple[P, ...]
+        """)
+        index = get_string_module(project, source).get_source_binding_index()
+        changes = codeanalyze.ChangeCollector(source)
+        for edit in index.runtime_alias_import_edits():
+            changes.add_change(*edit)
+        lines = changes.get_changed().splitlines()
+        assert moved in lines
+        assert f"    {retained}" in lines
+    finally:
+        project.close()
+
+
+@testutils.only_for("3.15")
+def test_routed_runtime_alias_import_stays_lazy(tmp_path):
+    from rope.base.libutils import get_string_module
+
+    project = Project(str(tmp_path), save_objectdb=False, save_history=False)
+    try:
+        source = dedent("""\
+            from typing import TYPE_CHECKING as check
+            if check:
+                lazy from pathlib import Path as P
+            type Runtime = tuple[P, ...]
+        """)
+        index = get_string_module(project, source).get_source_binding_index()
+        changes = codeanalyze.ChangeCollector(source)
+        for edit in index.runtime_alias_import_edits(lambda *_: "lib.paths"):
+            changes.add_change(*edit)
+        assert "lazy from lib import paths" in changes.get_changed().splitlines()
     finally:
         project.close()

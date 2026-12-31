@@ -7,6 +7,7 @@ from textwrap import dedent
 from typing import TYPE_CHECKING, Union
 
 from rope.base import exceptions, libutils
+from rope.base.change import ChangeContents
 from rope.refactor import move, occurrences
 from ropetest import testutils
 
@@ -1267,6 +1268,65 @@ class MoveRefactoringTest(unittest.TestCase):
             "from pkg.destination_module_in_pkg import value as old\nresult = old\n",
             self.mod4.read(),
         )
+
+    @testutils.only_for("3.15")
+    def test_moving_global_keeps_an_aliased_import_lazy(self):
+        self.origin_module_in_pkg.write("value = 1\nother = 2\n")
+        self.mod4.write(
+            "lazy from pkg.origin_module_in_pkg import value as old, other\n"
+            "result = old, other\n"
+        )
+        self._move(self.origin_module_in_pkg, 0, self.destination_module_in_pkg)
+        self.assertEqual(
+            "lazy from pkg.origin_module_in_pkg import other\n"
+            "lazy from pkg.destination_module_in_pkg import value as old\n"
+            "result = old, other\n",
+            self.mod4.read(),
+        )
+
+    @testutils.only_for("3.15")
+    def test_moving_global_does_not_merge_a_lazy_alias_into_an_eager_import(self):
+        self.origin_module_in_pkg.write("value = 1\n")
+        self.destination_module_in_pkg.write("there = 2\n")
+        self.mod4.write(
+            "from pkg.destination_module_in_pkg import there\n"
+            "lazy from pkg.origin_module_in_pkg import value as old\n"
+            "result = old, there\n"
+        )
+        self._move(self.origin_module_in_pkg, 0, self.destination_module_in_pkg)
+        self.assertIn(
+            "lazy from pkg.destination_module_in_pkg import value as old\n",
+            self.mod4.read(),
+        )
+        self.assertIn(
+            "from pkg.destination_module_in_pkg import there\n", self.mod4.read()
+        )
+
+    @testutils.only_for("3.15")
+    def test_moving_a_module_retargets_lazy_imports(self):
+        self.origin_module.write("value = 1\n")
+        for statement, moved in (
+            (
+                "lazy from origin_module import value",
+                "lazy from pkg.origin_module import value",
+            ),
+            (
+                "lazy import origin_module as old",
+                "lazy import pkg.origin_module as old",
+            ),
+        ):
+            with self.subTest(statement):
+                self.mod4.write(statement + "\n")
+                changes = move.create_move(self.project, self.origin_module)
+                changes = changes.get_changes(self.pkg, resources=[self.mod4])
+                self.assertEqual(
+                    [moved + "\n"],
+                    [
+                        change.new_contents
+                        for change in changes.changes
+                        if isinstance(change, ChangeContents)
+                    ],
+                )
 
     def test_moving_modules_into_package(self) -> None:
         """Move global function where the destination module is in a package"""
