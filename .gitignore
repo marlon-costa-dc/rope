@@ -141,7 +141,7 @@ tags
 .dolt/
 *.db
 .beads-credential-key
-.beads/proxieddb/
+.beads/
 *.gate.lock*
 
 # Versioned benchmark harness (bench/)
